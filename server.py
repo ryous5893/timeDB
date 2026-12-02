@@ -584,15 +584,13 @@ class Handler(SimpleHTTPRequestHandler):
     def deliver(self, db, data):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
-        quantity = int(data.get('quantity', 0))
+        quantity = positive_quantity(data.get('quantity'), '納品数')
         site = int(data.get('site', 0))
         shipped_on = str(data.get('shipped_on', ''))
         tracking = str(data.get('tracking', ''))
         request_key = data.get('request_key')
         if not isinstance(request_key, str) or not request_key.strip():
             raise ValueError('納品リクエストキーを指定してください')
-        if quantity <= 0:
-            raise ValueError('納品数は1以上を指定してください')
 
         # Serialize the duplicate and remaining-quantity checks with the insert.
         db.execute('BEGIN IMMEDIATE')
@@ -654,12 +652,12 @@ class Handler(SimpleHTTPRequestHandler):
         return {'id': shipment}
 
 
-def positive_quantity(value):
+def positive_quantity(value, label='取り置き数'):
     if type(value) is not int and not (isinstance(value, str) and re.fullmatch(r'[0-9]+', value)):
-        raise ValueError('取り置き数は1以上の整数を指定してください')
+        raise ValueError(f'{label}は1以上の整数を指定してください')
     quantity = int(value)
     if not 1 <= quantity <= 2**63-1:
-        raise ValueError('取り置き数は1以上の有効な整数を指定してください')
+        raise ValueError(f'{label}は1以上の有効な整数を指定してください')
     return quantity
 
 
