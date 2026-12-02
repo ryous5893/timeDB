@@ -115,6 +115,15 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-findings', self.path):
             return self.quality_findings(db, int(match[1]))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/failed-check-findings', self.path):
+            return self.rows(db, """SELECT c.id AS check_id,p.name AS process,r.started_on,r.ended_on,
+                                           c.inspected,c.rejected,f.finding
+                                    FROM quality_checks c JOIN step_runs r ON r.id=c.run_id
+                                    JOIN process_steps s ON s.id=r.step_id
+                                    LEFT JOIN process_types p ON p.id=s.process_id
+                                    LEFT JOIN quality_findings f ON f.check_id=c.id
+                                    WHERE s.job_id=? AND c.outcome='failed'
+                                    ORDER BY s.sequence,r.id,c.id,f.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
             return self.rows(db, """SELECT r.id,r.started_on,r.ended_on,t.name AS process
                                     FROM step_runs r JOIN process_steps s ON s.id=r.step_id
