@@ -158,6 +158,7 @@ class Handler(SimpleHTTPRequestHandler):
             filters = parse_qs(url.query)
             overdue_only = 'overdue' in filters.get('outsourcing', [])
             include_cancelled = 'include' in filters.get('cancelled', [])
+            awaiting_inspection = 'waiting' in filters.get('inspection', [])
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id
                                     WHERE (? OR j.status IS NOT 'queued' OR NOT (
@@ -174,7 +175,16 @@ class Handler(SimpleHTTPRequestHandler):
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     ))
-                                    ORDER BY j.id""", (include_cancelled, overdue_only))
+                                    AND (NOT ? OR EXISTS (
+                                        -- The current step is the first unfinished one in work order.
+                                        SELECT 1 FROM process_steps ps
+                                        JOIN process_types t ON t.id=ps.process_id
+                                        WHERE t.code='CHECK' AND ps.id=(
+                                            SELECT id FROM process_steps
+                                            WHERE job_id=j.id AND state IS NOT 'done'
+                                            ORDER BY sequence IS NULL,sequence,id LIMIT 1)
+                                    ))
+                                    ORDER BY j.id""", (include_cancelled, overdue_only, awaiting_inspection))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l
