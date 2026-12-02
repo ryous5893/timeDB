@@ -134,6 +134,19 @@ async function showQualityFindings(detailPath, row) {
     }));
 }
 
+async function showFailedCheckFindings(detailPath, job) {
+    const target = el('failed-check-findings');
+    target.replaceChildren();
+    const rows = await request(detailPath + '/failed-check-findings');
+    if (current?.id !== job.id) return;
+    if (!rows.length) {
+        target.textContent = '不合格の検品実績はありません';
+        return;
+    }
+    table(target, ['工程', '実績の開始', '実績の終了', '検品数', '不良数', '指摘'], rows.map(row =>
+        [row.process, row.started_on, row.ended_on, row.inspected, row.rejected, row.finding ?? '指摘なし']));
+}
+
 async function showQualityRuns(detailPath, job) {
     const form = el('quality-check');
     const button = form.querySelector('button');
@@ -358,6 +371,7 @@ async function show(row) {
         }
         if (current !== row) return;
         await showQualityFindings(detailPath, row);
+        await showFailedCheckFindings(detailPath, row);
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
@@ -677,6 +691,20 @@ async function refreshDraftQuotes() {
     }));
 }
 
+async function refreshAcceptedQuotes() {
+    const quotes = await request('/api/sales/accepted-quotes');
+    if (!quotes.length) {
+        el('accepted-quote-list').textContent = '採用済み見積はありません';
+        return;
+    }
+    table(el('accepted-quote-list'), ['見積番号', '見積件名', '取引先', '受注番号', '受注件名', '受注'], quotes.map(quote => {
+        const button = document.createElement('button');
+        button.textContent = '受注を開く';
+        button.onclick = run(() => show(quote));
+        return [quote.quote_number, quote.quote_title, quote.customer, quote.number, quote.title, button];
+    }));
+}
+
 async function showOrderPayments(detailPath, row) {
     const form = el('add-payment');
     const target = el('payment-history');
@@ -780,7 +808,10 @@ run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(async () => {
         await refresh();
-        if (sales) await refreshDraftQuotes();
+        if (sales) {
+            await refreshDraftQuotes();
+            await refreshAcceptedQuotes();
+        }
     });
     const artworkHeading = document.createElement('h3');
     artworkHeading.textContent = '入稿ファイル（版）';
@@ -901,6 +932,7 @@ run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
         });
+        await refreshAcceptedQuotes();
     } else {
         const machineHeading = document.createElement('h3');
         machineHeading.textContent = '工程の作業順と設備';
@@ -936,6 +968,8 @@ run(async () => {
             <h3>検品指摘と対応</h3>
             <form id="append-quality-resolution"><label>指摘<select name="finding" required></select></label><label>対応内容<textarea name="resolution" required></textarea></label><button>追記</button></form>
             <div id="quality-findings"></div>
+            <h4>不合格実績と指摘</h4>
+            <div id="failed-check-findings"></div>
         `);
         const appendQualityResolution = el('append-quality-resolution');
         bind(appendQualityResolution, async data => {
