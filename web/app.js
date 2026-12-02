@@ -129,6 +129,19 @@ async function showReturnableLines(detailPath, job) {
     el('return-status').hidden = Boolean(eligible.length);
 }
 
+async function showJobOwnerHistory(detailPath, row) {
+    const target = el('job-owner-history');
+    target.replaceChildren();
+    const history = await request(detailPath + '/owner-history');
+    if (current !== row) return;
+    if (!history.length) {
+        target.textContent = '記録された担当者の変更はありません';
+        return;
+    }
+    table(target, ['日時（UTC）', '変更前', '変更後'], history.map(event =>
+        [event.changed_at, event.previous_owner ?? '未割当', event.next_owner ?? '未割当']));
+}
+
 async function showInventoryLots(job) {
     const lots = await request('/api/production/inventory-lots');
     if (current?.id !== job.id) return;
@@ -211,6 +224,8 @@ async function show(row) {
         options(assignment, 'owner', owners);
         assignment.elements.owner.value = row.owner_id ?? '';
         assignment.elements.status.value = row.status;
+        if (current !== row) return;
+        await showJobOwnerHistory(detailPath, row);
         const form = el('deliver');
         const eligible = items.filter(item => item.order_status !== 'cancelled');
         const hasCancelled = eligible.length !== items.length;
@@ -590,6 +605,10 @@ run(async () => {
         assign.querySelector('button').insertAdjacentHTML('beforebegin',
             '<label>作業状態<select name="status" required><option value="queued">着手待ち</option>' +
             '<option value="in_progress">作業中</option><option value="done">完了</option></select></label>');
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>担当者の変更履歴</h3>
+            <div id="job-owner-history"></div>
+        `);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         const reserve = el('reserve-material');
         bind(reserve, async data => {
