@@ -1040,6 +1040,8 @@ run(async () => {
             reserve.reset();
         });
         bindDelivery(el('deliver'));
+        options(el('shift'), 'staff', master.staff);
+        bind(el('shift'), data => request('/api/production/shifts', data));
         el('deliver').insertAdjacentHTML('afterend', '<h3>出荷取消</h3><div id="shipment-cancellations"></div>');
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>納期変更の確認待ち</h3>

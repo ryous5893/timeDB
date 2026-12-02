@@ -1,6 +1,5 @@
 from contextlib import closing
-from datetime import datetime
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -428,6 +427,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.release_order_hold(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if self.path == '/api/production/shifts':
+            return self.create_shift(db, data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/receipts', self.path):
             return self.save_shipment_receipt(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
@@ -1079,6 +1080,40 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+    def create_shift(self, db, data):
+        staff = int(data.get('staff', 0))
+        work_on = str(data.get('work_on', ''))
+        starts_at = str(data.get('starts_at', ''))
+        ends_at = str(data.get('ends_at', ''))
+        # Times are compared as zero-padded strings, matching the stored format.
+        try:
+            for value, pattern, layout in ((work_on, r'\d{4}-\d{2}-\d{2}', '%Y-%m-%d'),
+                                           (starts_at, r'\d{2}:\d{2}', '%H:%M'),
+                                           (ends_at, r'\d{2}:\d{2}', '%H:%M')):
+                if not re.fullmatch(pattern, value):
+                    raise ValueError
+                datetime.strptime(value, layout)
+        except ValueError:
+            raise ValueError('勤務日と開始・終了時刻を正しく入力してください') from None
+        if starts_at >= ends_at:
+            raise ValueError('終了時刻は開始時刻より後にしてください')
+
+        # Serialize the overlap check with the insert.
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production'",
+                          (staff,)).fetchone():
+            raise ValueError('制作管理部の担当者を指定してください')
+        overlap = self.query(db, """SELECT starts_at,ends_at FROM staff_shifts
+                                    WHERE staff_id=? AND work_on=? AND starts_at<? AND ends_at>?
+                                    ORDER BY starts_at,id LIMIT 1""",
+                             (staff, work_on, ends_at, starts_at)).fetchone()
+        if overlap:
+            raise ValueError(f'{work_on} {overlap["starts_at"]}〜{overlap["ends_at"]} の勤務予定と'
+                             '時間が重なるため登録できません')
+        shift = self.query(db, """INSERT INTO staff_shifts(staff_id,work_on,starts_at,ends_at)
+                                  VALUES(?,?,?,?)""", (staff, work_on, starts_at, ends_at)).lastrowid
+        return {'id': shift}
 
     def shipment_receipts(self, db, job):
         return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,t.label AS site,r.received_on,r.status

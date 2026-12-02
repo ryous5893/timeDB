@@ -6,10 +6,11 @@
 <option value="registered">登録順</option>
 <option value="due">納期の早い順</option>
 </select></label>
-<div id="list"></div></section><section id="machine-steps">
+<div id="list"></div></section><section><h2>勤務予定登録</h2><form id="shift"><label>担当者<select name="staff" required></select></label><label>勤務日<input name="work_on" type="date" required></label><label>開始時刻<input name="starts_at" type="time" required></label><label>終了時刻<input name="ends_at" type="time" required></label><button>登録</button></form></section><section id="machine-steps">
 <h2>設備別の当日工程</h2>
 <form id="machine-filter"><label>設備<select name="machine" required></select></label><label>日付（作業指示の納期）<input name="on" type="date" required></label><button>表示</button></form>
 <div id="machine-step-list"></div>
 </section><section id="detail" hidden><h2 id="title"></h2><div id="lines"></div><h3>担当割当</h3><form id="assign"><label>担当者<select name="owner" required></select></label><button>登録</button></form><h3>資材の取り置き</h3>
 <form id="reserve-material"><label>入荷のまとまり<select name="lot" required></select></label><label>取り置き数<input name="quantity" type="number" min="1" required></label><button>取り置く</button></form>
 <section id="cancelled-order-history" hidden><h3>取消済み受注の納品履歴</h3><div id="cancelled-order-deliveries"></div></section><p id="cancelled-order-notice" hidden>取消済みの受注明細には納品を登録できません。</p><div id="delivery-registration"><h3>納品登録</h3><form id="deliver"><label>対象明細<select name="line" required></select></label><label>納品先<select name="site" required></select></label><label>納品数<input name="quantity" type="number" required></label><label>納品日<input name="shipped_on" type="date" required></label><label>追跡番号<input name="tracking" type="text" ></label><button>登録</button></form></div></section><p id="message" role="status"></p><script type="module" src="/app.js"></script></main></html>
+
