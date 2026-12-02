@@ -71,6 +71,22 @@ async function showMachineSteps() {
          states[step.state] ?? step.state]));
 }
 
+async function showReturnableLines(detailPath, job) {
+    const form = el('return-shipment');
+    const button = form.querySelector('button');
+    button.disabled = true;
+    const lines = await request(detailPath + '/returnable-lines');
+    if (current?.id !== job.id) return;
+    const eligible = lines.filter(line => line.remaining > 0);
+    options(form, 'shipment_line', eligible.map(line => ({
+        id: line.id,
+        name: [line.shipped_on, line.site, line.tracking, line.label, `返品可能 ${line.remaining}`]
+            .filter(Boolean).join(' / ')
+    })));
+    button.disabled = !eligible.length;
+    el('return-status').hidden = Boolean(eligible.length);
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -106,6 +122,8 @@ async function show(row) {
         await showTasks(detailPath, row);
     }
     else {
+        await showReturnableLines(detailPath, row);
+        if (current?.id !== row.id) return;
         const form = el('deliver');
         options(form, 'line', items, 'label');
         const line = form.elements.line;
@@ -342,6 +360,25 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        el('assign').insertAdjacentHTML('beforebegin', `
+            <h3>返品登録</h3>
+            <form id="return-shipment"><label>出荷明細<select name="shipment_line" required></select></label>
+            <label>返品数<input name="quantity" type="number" min="1" required></label>
+            <label>返品理由<input name="reason" required></label><button>登録</button></form>
+            <p id="return-status" hidden>返品を登録できる出荷明細がありません。</p>
+        `);
+        const returnForm = el('return-shipment');
+        bind(returnForm, async data => {
+            const button = returnForm.querySelector('button');
+            button.disabled = true;
+            try {
+                await request(endpoint + '/' + current.id + '/returns', data);
+                returnForm.reset();
+            } catch (error) {
+                button.disabled = false;
+                throw error;
+            }
+        });
         const assign = el('assign');
         options(assign, 'owner', master.staff);
         if (!master.staff.length) {
