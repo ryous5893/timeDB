@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -148,7 +149,29 @@ class Handler(SimpleHTTPRequestHandler):
             return self.assign(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
+            return self.extend_quote(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    def extend_quote(self, db, quote_id, data):
+        expires_on = data.get('expires_on')
+        if not isinstance(expires_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', expires_on):
+            raise ValueError('新しい有効期限を日付で指定してください')
+        try:
+            date.fromisoformat(expires_on)
+        except ValueError:
+            raise ValueError('新しい有効期限を日付で指定してください') from None
+        quote = self.query(db, 'SELECT id,number,expires_on,status FROM quotes WHERE id=?',
+                           (quote_id,)).fetchone()
+        if not quote:
+            raise LookupError('見積が見つかりません')
+        if quote['status'] != 'draft':
+            raise ValueError('有効期限を延長できるのは下書きの見積だけです')
+        if quote['expires_on'] and expires_on <= quote['expires_on']:
+            raise ValueError('新しい有効期限は現在の有効期限より後の日付を指定してください')
+        # Only the expiry changes; the quote number and lines stay as they are.
+        self.query(db, 'UPDATE quotes SET expires_on=? WHERE id=?', (expires_on, quote_id))
+        return {'id': quote_id, 'number': quote['number'], 'expires_on': expires_on}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
