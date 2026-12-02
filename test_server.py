@@ -28,5 +28,20 @@ class OrderTagUniquenessTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM order_tags').fetchone()[0], 2)
 
 
+class ExistingOrderTagTests(unittest.TestCase):
+    def test_preserves_existing_duplicates_and_rejects_new_ones(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE order_tags (order_id INTEGER, label TEXT)')
+        db.executemany('INSERT INTO order_tags VALUES (?,?)', [(1, 'priority'), (1, 'priority')])
+        ensure_order_tag_uniqueness(db)
+
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'すでに登録されています'):
+            db.execute('INSERT INTO order_tags VALUES (?,?)', (1, 'priority'))
+
+        self.assertEqual(db.execute('SELECT * FROM order_tags').fetchall(),
+                         [(1, 'priority'), (1, 'priority')])
+
+
 if __name__ == '__main__':
     unittest.main()
