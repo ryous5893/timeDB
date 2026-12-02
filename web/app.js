@@ -348,6 +348,16 @@ async function show(row) {
         if (current !== row) return;
         await showOrderStatusHistory(detailPath, row);
         showInvoices(related);
+        if (current !== row) return;
+        const target = el('order-tags');
+        target.replaceChildren();
+        const tags = await request(detailPath + '/tags');
+        if (current !== row) return;
+        target.replaceChildren(...tags.map(tag => {
+            const item = document.createElement('li');
+            item.textContent = tag.label;
+            return item;
+        }));
         const select = el('customer-select').elements.customer;
         if (select.value !== String(row.customer_id)) {
             select.value = row.customer_id;
@@ -1003,6 +1013,11 @@ run(async () => {
             <div id="order-holds"></div>
         `);
         bind(el('create'), data => request(endpoint, data));
+        const addTag = el('add-order-tag');
+        bind(addTag, async data => {
+            await request(endpoint + '/' + current.id + '/tags', data);
+            addTag.reset();
+        });
         el('urgent-note-search').onsubmit = run(searchUrgentNotes);
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});

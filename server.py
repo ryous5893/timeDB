@@ -280,6 +280,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     LEFT JOIN destination_splits d ON d.line_id=l.id AND d.site_id=s.id
                                     WHERE o.id=? ORDER BY l.id,s.id,d.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tags', self.path):
+            return self.rows(db, 'SELECT label FROM order_tags WHERE order_id=? ORDER BY id', (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/site-plans', self.path):
@@ -462,6 +464,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.append_quality_resolution(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
             return self.add_step_run(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tags', self.path):
+            return self.add_order_tag(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def add_artwork_file(self, db, order, data):
@@ -1043,6 +1047,17 @@ class Handler(SimpleHTTPRequestHandler):
                                    VALUES(?,?,?,?)""", (run, outcome, inspected, rejected)).lastrowid
         return {'id': check}
 
+    def add_order_tag(self, db, order, data):
+        label = data.get('label')
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError('タグ名を入力してください')
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM orders WHERE id=?', (order,)).fetchone():
+            raise LookupError('受注が見つかりません')
+        tag = self.query(db, 'INSERT INTO order_tags(order_id,label) VALUES(?,?)',
+                         (order, label.strip())).lastrowid
+        return {'id': tag}
+
     def deliver(self, db, data):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
@@ -1193,6 +1208,22 @@ def positive_quantity(value, label='取り置き数'):
     return quantity
 
 
+def ensure_order_tag_uniqueness(db):
+    duplicate = """EXISTS (SELECT 1 FROM order_tags
+                           WHERE order_id=NEW.order_id AND label=NEW.label COLLATE BINARY
+                             AND rowid IS NOT NEW.rowid)"""
+    # Keep existing records, including databases that already contain duplicates.
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS reject_duplicate_order_tag_insert
+                   AFTER INSERT ON order_tags WHEN {duplicate}
+                   BEGIN SELECT RAISE(ABORT, 'このタグはすでに登録されています'); END""")
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS reject_duplicate_order_tag_update
+                   AFTER UPDATE OF order_id,label ON order_tags
+                   WHEN (NEW.order_id IS NOT OLD.order_id OR NEW.label IS NOT OLD.label)
+                     AND {duplicate}
+                   BEGIN SELECT RAISE(ABORT, 'このタグはすでに登録されています'); END""")
+    db.execute('DROP INDEX IF EXISTS idx_order_tags_order_label')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8000)
@@ -1200,6 +1231,10 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            ensure_order_tag_uniqueness(db)
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
