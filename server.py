@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -94,18 +96,22 @@ class Handler(SimpleHTTPRequestHandler):
 
     def read(self, db):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
-            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+            return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        url = urlsplit(self.path)
+        if url.path == '/api/production/machine-steps':
+            return self.machine_steps(db, parse_qs(url.query))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
+                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
+                'machines': self.rows(db, 'SELECT id,name,location FROM machines ORDER BY id'),
             }
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
@@ -137,6 +143,17 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/site-plans', self.path):
             return self.rows(db, SITE_PLANS.format(lines='SELECT line_id FROM job_lines WHERE job_id=?'),
                              (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
+            return self.rows(db, """SELECT jl.line_id,j.id AS job_id,j.number
+                                    FROM job_lines jl
+                                    JOIN order_lines l ON l.id=jl.line_id
+                                    JOIN jobs j ON j.id=jl.job_id
+                                    WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
+            return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
+                                    FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
+                                    WHERE t.order_id=? AND (t.closed_on IS NULL OR t.closed_on='')
+                                    ORDER BY t.due_on IS NULL,t.due_on,t.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
             return self.rows(db, """
                 WITH totals AS (
@@ -151,6 +168,30 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
+
+    def machine_steps(self, db, params):
+        machine = params.get('machine', [''])[-1]
+        day = params.get('on', [''])[-1]
+        if not (machine.isascii() and machine.isdigit()):
+            raise ValueError('設備を指定してください')
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                raise ValueError
+            date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+        except ValueError:
+            raise ValueError('日付を指定してください') from None
+        if not self.query(db, 'SELECT 1 FROM machines WHERE id=?', (int(machine),)).fetchone():
+            raise LookupError('設備が見つかりません')
+        # process_steps has no scheduled date of its own, so the day is matched
+        # against the due date of the job the step belongs to.
+        return self.rows(db, """SELECT j.id AS job_id,j.number,j.title,j.due_on,
+                                       s.sequence,t.name AS process,s.state
+                                FROM process_steps s
+                                JOIN jobs j ON j.id=s.job_id
+                                LEFT JOIN process_types t ON t.id=s.process_id
+                                WHERE s.machine_id=? AND j.due_on=?
+                                ORDER BY j.number,s.sequence IS NULL,s.sequence,s.id""",
+                         (int(machine), day))
 
     def write(self, db):
         size = int(self.headers.get('Content-Length', '0'))
@@ -167,7 +208,29 @@ class Handler(SimpleHTTPRequestHandler):
             return self.assign(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
+            return self.extend_quote(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    def extend_quote(self, db, quote_id, data):
+        expires_on = data.get('expires_on')
+        if not isinstance(expires_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', expires_on):
+            raise ValueError('新しい有効期限を日付で指定してください')
+        try:
+            date.fromisoformat(expires_on)
+        except ValueError:
+            raise ValueError('新しい有効期限を日付で指定してください') from None
+        quote = self.query(db, 'SELECT id,number,expires_on,status FROM quotes WHERE id=?',
+                           (quote_id,)).fetchone()
+        if not quote:
+            raise LookupError('見積が見つかりません')
+        if quote['status'] != 'draft':
+            raise ValueError('有効期限を延長できるのは下書きの見積だけです')
+        if quote['expires_on'] and expires_on <= quote['expires_on']:
+            raise ValueError('新しい有効期限は現在の有効期限より後の日付を指定してください')
+        # Only the expiry changes; the quote number and lines stay as they are.
+        self.query(db, 'UPDATE quotes SET expires_on=? WHERE id=?', (expires_on, quote_id))
+        return {'id': quote_id, 'number': quote['number'], 'expires_on': expires_on}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
@@ -200,7 +263,15 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
-        quantity = int(data.get('quantity', 0))
+        raw_quantity = data.get('quantity')
+        if isinstance(raw_quantity, str):
+            try:
+                raw_quantity = int(raw_quantity)
+            except ValueError:
+                raw_quantity = None
+        if type(raw_quantity) is not int or not 0 < raw_quantity <= 2**63 - 1:
+            raise ValueError('数量は1以上の整数で入力してください')
+        quantity = raw_quantity
         site = self.query(db, 'SELECT id FROM sites WHERE customer_id=? ORDER BY id LIMIT 1', (customer,)).fetchone()
         if not site:
             raise ValueError('取引先の納品先がありません')
@@ -234,9 +305,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
-        updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
+        updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
+                                    WHERE id=? AND EXISTS (
+                                        SELECT 1 FROM staff
+                                        WHERE id=? AND department='production' AND active=1
+                                    )""", (owner, job, owner))
         if not updated.rowcount:
-            raise LookupError('作業指示が見つかりません')
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            raise ValueError('在籍中の制作担当者を選択してください')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
 
