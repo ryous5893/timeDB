@@ -68,6 +68,13 @@ async function show(row) {
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
+        const tags = await request(detailPath + '/tags');
+        if (current?.id !== row.id) return;
+        el('order-tags').replaceChildren(...tags.map(tag => {
+            const item = document.createElement('li');
+            item.textContent = tag.label;
+            return item;
+        }));
     }
     else {
         const form = el('deliver');
@@ -190,6 +197,11 @@ run(async () => {
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
         bind(el('create'), data => request(endpoint, data));
+        const addTag = el('add-order-tag');
+        bind(addTag, async data => {
+            await request(endpoint + '/' + current.id + '/tags', data);
+            addTag.reset();
+        });
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
