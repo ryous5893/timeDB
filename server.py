@@ -92,6 +92,14 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == '/api/production/machine-steps':
             return self.machine_steps(db, parse_qs(url.query))
+        if self.path == '/api/production/unresolved-finding-counts':
+            return self.rows(db, """SELECT s.job_id,COUNT(*) AS unresolved_count
+                                    FROM quality_findings f
+                                    JOIN quality_checks q ON q.id=f.check_id
+                                    JOIN step_runs r ON r.id=q.run_id
+                                    JOIN process_steps s ON s.id=r.step_id
+                                    WHERE NULLIF(TRIM(f.resolution,char(9,10,11,12,13,32,12288)),'') IS NULL
+                                    GROUP BY s.job_id""")
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),

@@ -176,7 +176,9 @@ function run(action) {
     };
 }
 
+let listRequest = 0;
 async function refresh() {
+    const requestId = ++listRequest;
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
     if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
@@ -186,11 +188,19 @@ async function refresh() {
             return left.due_on.localeCompare(right.due_on);
         });
     }
-    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
+    const unresolved = sales ? [] : await request('/api/production/unresolved-finding-counts');
+    if (requestId !== listRequest) return;
+    const headers = ['番号','件名',sales ? '取引先' : '担当','状態','納期'];
+    if (!sales) headers.push('未対応の指摘');
+    headers.push('詳細');
+    const counts = new Map(unresolved.map(row => [row.job_id, row.unresolved_count]));
+    table(el('list'), headers, rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
-        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
+        const cells = [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on];
+        if (!sales) cells.push(counts.get(row.id) ?? 0);
+        return [...cells, button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
