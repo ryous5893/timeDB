@@ -492,32 +492,44 @@ class Handler(SimpleHTTPRequestHandler):
         return {'id': run}
 
     def assign(self, db, job, data):
-        owner = int(data.get('owner', 0))
-        # Serialize the artwork review check with the status change.
-        db.execute('BEGIN IMMEDIATE')
-        # A line is unreviewed when its latest artwork file has no review yet.
-        unreviewed = self.query(db, """
-            SELECT l.label,f.filename
-            FROM job_lines jl
-            JOIN order_lines l ON l.id=jl.line_id
-            JOIN artwork_files f ON f.id=(SELECT id FROM artwork_files WHERE line_id=jl.line_id
-                                          ORDER BY submitted_at DESC,id DESC LIMIT 1)
-            WHERE jl.job_id=? AND NOT EXISTS (SELECT 1 FROM artwork_reviews r WHERE r.file_id=f.id)
-            ORDER BY l.id LIMIT 1
-        """, (job,)).fetchone()
-        if unreviewed:
-            raise ValueError(f'明細「{unreviewed["label"]}」の最新の入稿データ（{unreviewed["filename"]}）が'
-                             '未審査のため、制作に着手できません。審査を登録してから担当を割り当ててください')
-        updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
-                                    WHERE id=? AND EXISTS (
-                                        SELECT 1 FROM staff
-                                        WHERE id=? AND department='production' AND active=1
-                                    )""", (owner, job, owner))
-        if not updated.rowcount:
-            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
-                raise LookupError('作業指示が見つかりません')
+        legacy = 'status' not in data
+        status = data.get('status', 'in_progress')
+        if status not in ('queued', 'in_progress', 'done'):
+            raise ValueError('作業状態を選択してください')
+        owner = data.get('owner')
+        if not legacy and owner in (None, ''):
+            owner = None
+        elif type(owner) is int or (isinstance(owner, str) and re.fullmatch(r'[0-9]+', owner)):
+            owner = int(owner)
+            if not 1 <= owner <= 2**63-1:
+                raise ValueError('在籍中の制作担当者を選択してください')
+        else:
             raise ValueError('在籍中の制作担当者を選択してください')
-        self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
+        db.execute('BEGIN IMMEDIATE')
+        current = self.query(db, 'SELECT owner_id,status FROM jobs WHERE id=?', (job,)).fetchone()
+        if not current:
+            raise LookupError('作業指示が見つかりません')
+        if owner is not None and (legacy or owner != current['owner_id']):
+            if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production' AND active=1",
+                              (owner,)).fetchone():
+                raise ValueError('在籍中の制作担当者を選択してください')
+        if status in ('in_progress', 'done'):
+            # A line is unreviewed when its latest artwork file has no review yet.
+            unreviewed = self.query(db, """
+                SELECT l.label,f.filename
+                FROM job_lines jl
+                JOIN order_lines l ON l.id=jl.line_id
+                JOIN artwork_files f ON f.id=(SELECT id FROM artwork_files WHERE line_id=jl.line_id
+                                              ORDER BY submitted_at DESC,id DESC LIMIT 1)
+                WHERE jl.job_id=? AND NOT EXISTS (SELECT 1 FROM artwork_reviews r WHERE r.file_id=f.id)
+                ORDER BY l.id LIMIT 1
+            """, (job,)).fetchone()
+            if unreviewed:
+                raise ValueError(f'明細「{unreviewed["label"]}」の最新の入稿データ（{unreviewed["filename"]}）が'
+                                 '未審査のため、制作に着手できません。審査を登録してから担当を割り当ててください')
+        if owner != current['owner_id'] or status != current['status']:
+            self.query(db, 'UPDATE jobs SET owner_id=?,status=? WHERE id=?', (owner,status,job))
+            self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,status))
         return {'id': job}
 
     def record_quality_check(self, db, job, data):
