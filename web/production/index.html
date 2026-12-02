@@ -1,1 +1,20 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作管理部 作業・納品管理 | 中央印刷</title><link rel="stylesheet" href="/style.css"><header><a href="/">中央印刷</a><nav><a href="/sales/">営業部</a><a href="/production/">制作管理部</a></nav></header><main><h1>制作管理部 作業・納品管理</h1><section><h2>案件一覧</h2><button id="refresh">再読み込み</button><div id="list"></div></section><section id="detail" hidden><h2 id="title"></h2><div id="lines"></div><h3>担当割当</h3><form id="assign"><label>担当者<select name="owner" required></select></label><button>登録</button></form><h3>納品登録</h3><form id="deliver"><label>対象明細<select name="line" required></select></label><label>納品先<select name="site" required></select></label><label>納品数<input name="quantity" type="number" required></label><label>納品日<input name="shipped_on" type="date" required></label><label>追跡番号<input name="tracking" type="text" ></label><button>登録</button></form></section><p id="message" role="status"></p><script type="module" src="/app.js"></script></main></html>
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作管理部 作業・納品管理 | 中央印刷</title><link rel="stylesheet" href="/style.css"><header><a href="/">中央印刷</a><nav><a href="/sales/">営業部</a><a href="/production/">制作管理部</a></nav></header><main><h1>制作管理部 作業・納品管理</h1><section><h2>案件一覧</h2><button id="refresh">再読み込み</button>
+<label><span><input id="overdue-outsourcing" type="checkbox"> 戻り予定日を過ぎた未返却の外注案件のみ</span></label>
+<label><span><input id="unassigned-only" type="checkbox"> 担当未決定の作業のみ</span></label>
+<label><span><input id="include-cancelled-orders" type="checkbox"> 取消済み受注の作業も表示</span></label>
+<label>並び順<select id="job-sort">
+<option value="registered">登録順</option>
+<option value="due">納期の早い順</option>
+</select></label>
+<div id="list"></div></section><section id="staff-on-duty">
+<h2>指定日の出勤者</h2>
+<form id="duty-filter"><label>日付<input name="on" type="date" required></label><button>絞り込み</button></form>
+<div id="duty-list"></div>
+</section><section><h2>勤務予定登録</h2><form id="shift"><label>担当者<select name="staff" required></select></label><label>勤務日<input name="work_on" type="date" required></label><label>開始時刻<input name="starts_at" type="time" required></label><label>終了時刻<input name="ends_at" type="time" required></label><button>登録</button></form></section><section id="machine-steps">
+<h2>設備別の当日工程</h2>
+<form id="machine-filter"><label>設備<select name="machine" required></select></label><label>日付（作業指示の納期）<input name="on" type="date" required></label><button>表示</button></form>
+<div id="machine-step-list"></div>
+</section><section id="detail" hidden><h2 id="title"></h2><div id="lines"></div><h3>担当割当</h3><form id="assign"><label>担当者<select name="owner" required></select></label><button>登録</button></form><h3>資材の取り置き</h3>
+<form id="reserve-material"><label>入荷のまとまり<select name="lot" required></select></label><label>取り置き数<input name="quantity" type="number" min="1" required></label><button>取り置く</button></form>
+<section id="cancelled-order-history" hidden><h3>取消済み受注の納品履歴</h3><div id="cancelled-order-deliveries"></div></section><p id="cancelled-order-notice" hidden>取消済みの受注明細には納品を登録できません。</p><div id="delivery-registration"><h3>納品登録</h3><form id="deliver"><label>対象明細<select name="line" required></select></label><label>納品先<select name="site" required></select></label><label>納品数<input name="quantity" type="number" required></label><label>納品日<input name="shipped_on" type="date" required></label><label>追跡番号<input name="tracking" type="text" ></label><button>登録</button></form></div></section><p id="message" role="status"></p><script type="module" src="/app.js"></script></main></html>
+
