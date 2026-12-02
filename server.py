@@ -321,6 +321,7 @@ def main():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
+            db.execute('BEGIN IMMEDIATE')
             ensure_order_tag_uniqueness(db)
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
