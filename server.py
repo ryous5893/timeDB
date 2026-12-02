@@ -134,6 +134,10 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)/contacts', self.path):
+            return self.rows(db, """SELECT id,name,email,role FROM customer_contacts
+                                    WHERE customer_id=? ORDER BY id""", (int(match[1]),))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
         if self.path == '/api/sales/orders':
@@ -254,6 +258,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)/contacts', self.path):
+            return self.add_customer_contact(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -304,6 +310,28 @@ class Handler(SimpleHTTPRequestHandler):
         returned = self.query(db, 'INSERT INTO returns(shipment_line_id,quantity,reason) VALUES(?,?,?)',
                               (shipment_line, quantity, reason.strip())).lastrowid
         return {'id': returned}
+
+    def add_customer_contact(self, db, customer, data):
+        name = data.get('name')
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('連絡先名を入力してください')
+        name = name.strip()
+        email = data.get('email')
+        if not isinstance(email, str) or not email.strip():
+            raise ValueError('メールアドレスを入力してください')
+        email = email.strip()
+        role = data.get('role')
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError('役割を入力してください')
+        role = role.strip()
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+', email):
+            raise ValueError('メールアドレスを正しく入力してください')
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
+            raise LookupError('取引先が見つかりません')
+        contact = self.query(db, """INSERT INTO customer_contacts(customer_id,name,email,role)
+                                     VALUES(?,?,?,?)""", (customer,name,email,role)).lastrowid
+        return {'id': contact}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
