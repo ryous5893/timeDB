@@ -42,24 +42,38 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, sites] = await Promise.all([
+    const [items, related] = await Promise.all([
         request(detailPath),
-        sales ? [] : request(detailPath + '/sites')
+        request(detailPath + (sales ? '/invoices' : '/sites'))
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
-    if (sales) el('confirm').disabled = row.status !== 'draft';
+    if (sales) {
+        el('confirm').disabled = row.status !== 'draft';
+        showInvoices(related);
+    }
     else {
         const form = el('deliver');
         options(form, 'line', items, 'label');
         const line = form.elements.line;
         line.onchange = () => options(form, 'site',
-            sites.filter(site => site.line_id === Number(line.value)), 'label');
+            related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
     }
+}
+
+function showInvoices(invoices) {
+    const target = el('invoices');
+    if (!invoices.length) {
+        target.textContent = '請求はありません';
+        return;
+    }
+    const yen = value => value.toLocaleString('ja-JP') + '円';
+    table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
+        [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
 }
 
 function run(action) {
@@ -121,6 +135,11 @@ run(async () => {
     if (sales) {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
+        const invoiceHeading = document.createElement('h3');
+        invoiceHeading.textContent = '請求・入金';
+        const invoices = document.createElement('div');
+        invoices.id = 'invoices';
+        el('confirm').after(invoiceHeading, invoices);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
