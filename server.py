@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime
 from datetime import date
 from functools import partial
 from http import HTTPStatus
@@ -208,6 +209,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
+            return self.step_runs(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -261,6 +264,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
+            return self.add_step_run(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -443,6 +448,48 @@ class Handler(SimpleHTTPRequestHandler):
         reservation = self.query(db, """INSERT INTO material_allocations(job_id,lot_id,quantity)
                                         VALUES(?,?,?)""", (job, lot, quantity)).lastrowid
         return {'id': reservation}
+
+    def step_runs(self, db, job):
+        steps = self.rows(db, """SELECT s.id,s.sequence,p.name AS process FROM process_steps s
+                                 LEFT JOIN process_types p ON p.id=s.process_id
+                                 WHERE s.job_id=? ORDER BY s.sequence IS NULL,s.sequence,s.id""", (job,))
+        runs = self.rows(db, """SELECT r.*,p.name AS process,t.name AS staff FROM step_runs r
+                                JOIN process_steps s ON s.id=r.step_id
+                                LEFT JOIN process_types p ON p.id=s.process_id
+                                LEFT JOIN staff t ON t.id=r.staff_id WHERE s.job_id=? ORDER BY r.id""", (job,))
+        return {'steps': steps, 'runs': runs}
+
+    def add_step_run(self, db, job, data):
+        step = int(data.get('step', 0))
+        staff = int(data.get('staff', 0))
+        good_count = data.get('good_count')
+        if type(good_count) is not int and not (isinstance(good_count, str) and re.fullmatch(r'[0-9]+', good_count)):
+            raise ValueError('良品数は0以上の整数で入力してください')
+        good_count = int(good_count)
+        if not 0 <= good_count <= 2**63-1:
+            raise ValueError('良品数は0以上の整数で入力してください')
+        moments = []
+        for field in ('started_on', 'ended_on'):
+            value = data.get(field)
+            if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', value):
+                raise ValueError('開始日時と終了日時を入力してください')
+            try:
+                moments.append(datetime.fromisoformat(value))
+            except ValueError:
+                raise ValueError('開始日時と終了日時を確認してください') from None
+        start, end = moments
+        if end < start:
+            raise ValueError('終了日時は開始日時以降を指定してください')
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM process_steps WHERE id=? AND job_id=?', (step,job)).fetchone():
+            raise LookupError('この作業の工程が見つかりません')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production' AND active=1",
+                          (staff,)).fetchone():
+            raise ValueError('在籍中の担当者を選択してください')
+        run = self.query(db, """INSERT INTO step_runs(step_id,staff_id,started_on,ended_on,good_count)
+                                 VALUES(?,?,?,?,?)""", (step,staff,start.isoformat(timespec='minutes'),
+                                                        end.isoformat(timespec='minutes'),good_count)).lastrowid
+        return {'id': run}
 
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))

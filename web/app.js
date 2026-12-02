@@ -139,6 +139,23 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showStepRuns(detailPath, row) {
+    const form = el('add-step-run');
+    const target = el('step-runs');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {steps, runs} = await request(detailPath + '/step-runs');
+    if (current !== row) return;
+    options(form, 'step', steps.map(step => ({
+        id: step.id, name: (step.sequence ?? '—') + ' ' + (step.process ?? '工程')
+    })));
+    options(form, 'staff', master.staff);
+    if (master.staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
+    form.querySelector('button').disabled = !steps.length || !master.staff.length;
+    table(target, ['工程', '担当', '開始', '終了', '良品数'], runs.map(run =>
+        [run.process, run.staff, run.started_on, run.ended_on, run.good_count]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -208,6 +225,7 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
 }
@@ -507,6 +525,16 @@ run(async () => {
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>工程実績</h3>
+            <form id="add-step-run"><label>工程<select name="step" required></select></label><label>記録担当<select name="staff" required></select></label><label>開始日時<input name="started_on" type="datetime-local" required></label><label>終了日時<input name="ended_on" type="datetime-local" required></label><label>良品数<input name="good_count" type="number" required min="0" step="1"></label><button>登録</button></form>
+            <div id="step-runs"></div>
+        `);
+        const form = el('add-step-run');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/step-runs', data);
+            form.reset();
+        });
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
