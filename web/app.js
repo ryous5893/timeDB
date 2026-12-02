@@ -70,6 +70,8 @@ async function show(row) {
         showInvoices(related);
     }
     else {
+        await showInventoryLots(row);
+        if (current?.id !== row.id) return;
         const form = el('deliver');
         options(form, 'line', items, 'label');
         const line = form.elements.line;
@@ -78,6 +80,16 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+async function showInventoryLots(job) {
+    const lots = await request('/api/production/inventory-lots');
+    if (current?.id !== job.id) return;
+    const form = el('reserve-material');
+    options(form, 'lot', lots.map(lot => ({
+        id: lot.id, name: `${lot.name} ${lot.lot_code}（残数 ${lot.remaining ?? '不明'}）`
+    })));
+    form.querySelector('button').disabled = !lots.length;
 }
 
 function showInvoices(invoices) {
@@ -202,6 +214,11 @@ run(async () => {
         el('lines').after(machineHeading, machines);
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
+        const reserve = el('reserve-material');
+        bind(reserve, async data => {
+            await request(endpoint + '/' + current.id + '/material-allocations', data);
+            reserve.reset();
+        });
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
     }

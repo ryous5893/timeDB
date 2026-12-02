@@ -94,6 +94,10 @@ class Handler(SimpleHTTPRequestHandler):
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
+        if self.path == '/api/production/inventory-lots':
+            return self.rows(db, """SELECT l.id,m.name,l.lot_code,l.remaining
+                                    FROM inventory_lots l JOIN materials m ON m.id=l.material_id
+                                    ORDER BY m.name,l.lot_code,l.id""")
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
                                     FROM job_lines jl
@@ -144,6 +148,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.create_order(db, data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
             return self.confirm_order(db, int(match[1]))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/material-allocations', self.path):
+            return self.reserve_material(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
@@ -213,6 +219,22 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'queued'))
         return {'job_id': job}
 
+    def reserve_material(self, db, job, data):
+        lot = int(data.get('lot', 0))
+        quantity = positive_quantity(data.get('quantity'))
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+            raise LookupError('作業指示が見つかりません')
+        if not self.query(db, 'SELECT 1 FROM inventory_lots WHERE id=?', (lot,)).fetchone():
+            raise LookupError('入荷のまとまりが見つかりません')
+        updated = self.query(db, """UPDATE inventory_lots SET remaining=remaining-?
+                                    WHERE id=? AND remaining>=?""", (quantity, lot, quantity))
+        if not updated.rowcount:
+            raise ValueError('取り置き数がこの入荷のまとまりの残数を超えています')
+        reservation = self.query(db, """INSERT INTO material_allocations(job_id,lot_id,quantity)
+                                        VALUES(?,?,?)""", (job, lot, quantity)).lastrowid
+        return {'id': reservation}
+
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
         updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
@@ -279,6 +301,15 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+def positive_quantity(value):
+    if type(value) is not int and not (isinstance(value, str) and re.fullmatch(r'[0-9]+', value)):
+        raise ValueError('取り置き数は1以上の整数を指定してください')
+    quantity = int(value)
+    if not 1 <= quantity <= 2**63-1:
+        raise ValueError('取り置き数は1以上の有効な整数を指定してください')
+    return quantity
+
 
 def main():
     parser = argparse.ArgumentParser()
