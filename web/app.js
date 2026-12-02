@@ -399,6 +399,22 @@ async function show(row) {
         await showShipmentReceipts(detailPath, row);
     }
     if (current?.id === row.id) await showArtworkVersions(detailPath, row);
+    if (current?.id === row.id) await showRevisionQuantities(detailPath, row);
+}
+
+async function showRevisionQuantities(detailPath, row) {
+    const target = el('revision-quantities');
+    target.replaceChildren();
+    const lines = await request(detailPath + '/revision-quantities');
+    if (current?.id !== row.id) return;
+    if (!lines.length) {
+        target.textContent = '明細はありません';
+        return;
+    }
+    const withVersion = (quantity, version) => quantity == null ? null : quantity + '（第' + version + '版）';
+    table(target, ['明細', '初版', '承認済み', '未承認'], lines.map(line =>
+        [line.label, line.initial_quantity, withVersion(line.approved_quantity, line.approved_version),
+         withVersion(line.unapproved_quantity, line.unapproved_version)]));
 }
 
 async function showArtworkVersions(detailPath, row) {
@@ -829,6 +845,11 @@ run(async () => {
     const artworkVersions = document.createElement('div');
     artworkVersions.id = 'artwork-versions';
     el('lines').after(artworkHeading, artworkVersions);
+    const revisionHeading = document.createElement('h3');
+    revisionHeading.textContent = '数量の比較（初版・承認済み・未承認）';
+    const revisionQuantities = document.createElement('div');
+    revisionQuantities.id = 'revision-quantities';
+    el('lines').after(revisionHeading, revisionQuantities);
     if (sales) {
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>入稿ファイルの登録</h3>
