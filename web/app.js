@@ -38,6 +38,21 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showOutsourcing(detailPath, job) {
+    const target = el('outsourcing');
+    target.replaceChildren();
+    const orders = await request(detailPath + '/outsourcing');
+    if (current?.id !== job.id) return;
+    if (!orders.length) {
+        target.textContent = '外注はありません';
+        return;
+    }
+    const outsourcingStates = {sent: '外注中', returned: '返却済み'};
+    table(target, ['外注先', '外注内容', '外注番号', '発注日', '戻り予定日', '状態'], orders.map(order =>
+        [order.vendor, order.service, order.reference, order.ordered_on, order.promised_on,
+         outsourcingStates[order.state] ?? order.state]));
+}
+
 async function showStepMachines(detailPath, job) {
     const target = el('step-machines');
     target.hidden = true;
@@ -77,6 +92,7 @@ async function show(row) {
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
         await showStepMachines(detailPath, row);
+        await showOutsourcing(detailPath, row);
     }
 }
 
@@ -200,6 +216,11 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        const outsourcingHeading = document.createElement('h3');
+        outsourcingHeading.textContent = '外注先と戻り予定日';
+        const outsourcing = document.createElement('div');
+        outsourcing.id = 'outsourcing';
+        machines.after(outsourcingHeading, outsourcing);
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
