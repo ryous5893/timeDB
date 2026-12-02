@@ -44,8 +44,8 @@ async function showStepMachines(detailPath, job) {
     const steps = await request(detailPath + '/step-machines');
     if (current?.id !== job.id) return;
     if (steps.length) {
-        table(target, ['工程', '設備名'], steps.map(step =>
-            [step.process, step.machine ?? '未割当']));
+        table(target, ['作業順', '工程', '設備名'], steps.map(step =>
+            [step.sequence ?? '未設定', step.process, step.machine ?? '未割当']));
     } else {
         target.textContent = '工程はありません';
     }
@@ -232,7 +232,7 @@ run(async () => {
         });
     } else {
         const machineHeading = document.createElement('h3');
-        machineHeading.textContent = '工程の設備';
+        machineHeading.textContent = '工程の作業順と設備';
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
