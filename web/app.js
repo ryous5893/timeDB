@@ -139,17 +139,21 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
-async function showOrderNoteEntry(detailPath, row) {
-    const form = el('add-order-note');
-    const target = el('recorded-order-notes');
+async function showStepRuns(detailPath, row) {
+    const form = el('add-step-run');
+    const target = el('step-runs');
     form.querySelector('button').disabled = true;
     target.replaceChildren();
-    const {staff, notes} = await request(detailPath + '/note-entry');
+    const {steps, runs} = await request(detailPath + '/step-runs');
     if (current !== row) return;
-    options(form, 'staff', staff);
-    if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
-    form.querySelector('button').disabled = !staff.length;
-    table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
+    options(form, 'step', steps.map(step => ({
+        id: step.id, name: (step.sequence ?? '—') + ' ' + (step.process ?? '工程')
+    })));
+    options(form, 'staff', master.staff);
+    if (master.staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
+    form.querySelector('button').disabled = !steps.length || !master.staff.length;
+    table(target, ['工程', '担当', '開始', '終了', '良品数'], runs.map(run =>
+        [run.process, run.staff, run.started_on, run.ended_on, run.good_count]));
 }
 
 async function show(row) {
@@ -184,14 +188,25 @@ async function show(row) {
         await showDestinationSplits(detailPath, row, items);
         if (current?.id !== row.id) return;
         showInvoices(related);
+        await showInvoiceLines(detailPath, row);
+        if (current?.id !== row.id) return;
+        if (current !== row) return;
+        await showOrderNoteEntry(detailPath, row);
         await showTasks(detailPath, row);
-        if (current === row) await showOrderNoteEntry(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
         if (current?.id !== row.id) return;
         await showInventoryLots(row);
         if (current?.id !== row.id) return;
+        const assignment = el('assign');
+        const owners = [{id: '', name: '未割当'}, ...master.staff];
+        if (row.owner_id != null && !master.staff.some(staff => staff.id === row.owner_id)) {
+            owners.push({id: row.owner_id, name: (row.owner ?? '不明') + '（現在の担当）'});
+        }
+        options(assignment, 'owner', owners);
+        assignment.elements.owner.value = row.owner_id ?? '';
+        assignment.elements.status.value = row.status;
         const form = el('deliver');
         const eligible = items.filter(item => item.order_status !== 'cancelled');
         const hasCancelled = eligible.length !== items.length;
@@ -220,8 +235,22 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
+}
+
+async function showOrderNoteEntry(detailPath, row) {
+    const form = el('add-order-note');
+    const target = el('recorded-order-notes');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {staff, notes} = await request(detailPath + '/note-entry');
+    if (current !== row) return;
+    options(form, 'staff', staff);
+    if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
+    form.querySelector('button').disabled = !staff.length;
+    table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
 }
 
 async function showTasks(detailPath, order) {
@@ -246,6 +275,20 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+async function showInvoiceLines(detailPath, order) {
+    const target = el('invoice-lines');
+    target.replaceChildren();
+    const lines = await request(detailPath + '/invoice-lines');
+    if (current?.id !== order.id) return;
+    if (!lines.length) {
+        target.textContent = '請求明細はありません';
+        return;
+    }
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(target, ['請求番号', '明細', '数量', '明細金額'], lines.map(line =>
+        [line.number, line.label, line.quantity, yen(line.amount)]));
 }
 
 async function showDestinationSplits(detailPath, order, items) {
@@ -437,7 +480,11 @@ run(async () => {
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
-        el('confirm').after(invoiceHeading, invoices);
+        const invoiceLineHeading = document.createElement('h4');
+        invoiceLineHeading.textContent = '請求明細';
+        const invoiceLines = document.createElement('div');
+        invoiceLines.id = 'invoice-lines';
+        el('confirm').after(invoiceHeading, invoices, invoiceLineHeading, invoiceLines);
         const taskHeading = document.createElement('h3');
         taskHeading.textContent = '残っている確認タスク';
         const tasks = document.createElement('div');
@@ -448,10 +495,10 @@ run(async () => {
             <form id="add-order-note"><label>担当者<select name="staff" required></select></label><label>メモ<textarea name="body" required></textarea></label><button>登録</button></form>
             <div id="recorded-order-notes"></div>
         `);
-        const form = el('add-order-note');
-        bind(form, async data => {
+        const addOrderNote = el('add-order-note');
+        bind(addOrderNote, async data => {
             await request(endpoint + '/' + current.id + '/notes', data);
-            form.reset();
+            addOrderNote.reset();
         });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
@@ -495,11 +542,10 @@ run(async () => {
             quality.reset();
         });
         const assign = el('assign');
-        options(assign, 'owner', master.staff);
-        if (!master.staff.length) {
-            assign.elements.owner.add(new Option('選択できる担当者がいません', ''));
-            assign.querySelector('button').disabled = true;
-        }
+        assign.elements.owner.required = false;
+        assign.querySelector('button').insertAdjacentHTML('beforebegin',
+            '<label>作業状態<select name="status" required><option value="queued">着手待ち</option>' +
+            '<option value="in_progress">作業中</option><option value="done">完了</option></select></label>');
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         const reserve = el('reserve-material');
         bind(reserve, async data => {
@@ -511,6 +557,16 @@ run(async () => {
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>工程実績</h3>
+            <form id="add-step-run"><label>工程<select name="step" required></select></label><label>記録担当<select name="staff" required></select></label><label>開始日時<input name="started_on" type="datetime-local" required></label><label>終了日時<input name="ended_on" type="datetime-local" required></label><label>良品数<input name="good_count" type="number" required min="0" step="1"></label><button>登録</button></form>
+            <div id="step-runs"></div>
+        `);
+        const form = el('add-step-run');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/step-runs', data);
+            form.reset();
+        });
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
