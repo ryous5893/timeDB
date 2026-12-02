@@ -38,6 +38,21 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showOutsourcing(detailPath, job) {
+    const target = el('outsourcing');
+    target.replaceChildren();
+    const orders = await request(detailPath + '/outsourcing');
+    if (current?.id !== job.id) return;
+    if (!orders.length) {
+        target.textContent = '外注はありません';
+        return;
+    }
+    const outsourcingStates = {sent: '外注中', returned: '返却済み'};
+    table(target, ['外注先', '外注内容', '外注番号', '発注日', '戻り予定日', '状態'], orders.map(order =>
+        [order.vendor, order.service, order.reference, order.ordered_on, order.promised_on,
+         outsourcingStates[order.state] ?? order.state]));
+}
+
 async function showShipmentReceipts(detailPath, row) {
     const form = el('shipment-receipt');
     const target = el('shipment-receipts');
@@ -132,6 +147,19 @@ async function showQualityFindings(detailPath, row) {
         resolution.textContent = item.resolution || '—';
         return [item.process, item.started_on, item.finding, resolution];
     }));
+}
+
+async function showFailedCheckFindings(detailPath, job) {
+    const target = el('failed-check-findings');
+    target.replaceChildren();
+    const rows = await request(detailPath + '/failed-check-findings');
+    if (current?.id !== job.id) return;
+    if (!rows.length) {
+        target.textContent = '不合格の検品実績はありません';
+        return;
+    }
+    table(target, ['工程', '実績の開始', '実績の終了', '検品数', '不良数', '指摘'], rows.map(row =>
+        [row.process, row.started_on, row.ended_on, row.inspected, row.rejected, row.finding ?? '指摘なし']));
 }
 
 async function showQualityRuns(detailPath, job) {
@@ -260,9 +288,10 @@ async function showStepRuns(detailPath, row) {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related, lineJobs, notes, returns] = await Promise.all([
+    const [items, related, sitePlans, lineJobs, notes, returns] = await Promise.all([
         request(detailPath),
         request(detailPath + (sales ? '/invoices' : '/sites')),
+        request(detailPath + '/site-plans'),
         sales ? request(detailPath + '/line-jobs') : [],
         sales ? request(detailPath + '/notes') : [],
         request(detailPath + '/returns')
@@ -287,6 +316,7 @@ async function show(row) {
     table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数', ...(sales ? ['作業指示'] : [])],
         items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
             ...(sales ? [jobLinks(item)] : [])]));
+    showSitePlans(sitePlans);
     if (sales) {
         if (current !== row) return;
         await showDueChangeForm(detailPath, row);
@@ -366,9 +396,11 @@ async function show(row) {
         }
         if (current !== row) return;
         await showQualityFindings(detailPath, row);
+        await showFailedCheckFindings(detailPath, row);
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        await showOutsourcing(detailPath, row);
         if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
         if (current !== row) return;
@@ -401,6 +433,17 @@ async function showOrderNoteEntry(detailPath, row) {
     if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
     form.querySelector('button').disabled = !staff.length;
     table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
+}
+
+function showSitePlans(plans) {
+    const target = el('site-plans');
+    if (!plans.length) {
+        target.textContent = '納品先別の予定はありません';
+        return;
+    }
+    table(target, ['明細', '納品先', '予定数', '納品済', '残数'], plans.map(plan =>
+        [plan.label, plan.site, plan.planned, plan.delivered,
+         plan.planned == null ? null : plan.planned - plan.delivered]));
 }
 
 async function showTasks(detailPath, order) {
@@ -468,8 +511,9 @@ async function showCustomerCard(order) {
         return;
     }
     const terms = document.createElement('div');
-    table(terms, ['支払いまでの日数', '税区分'], customer.terms.map(term =>
-        [term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
+    table(terms, ['請求締め日', '支払いまでの日数', '税区分'], customer.terms.map(term =>
+        [term.billing_closing_day?.trim() || '未登録',
+            term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
     target.append(terms);
 }
 
@@ -621,6 +665,22 @@ async function openLinkedJob(rows) {
     el('detail').scrollIntoView();
 }
 
+let urgentNoteSearch = 0;
+async function searchUrgentNotes() {
+    const {q} = Object.fromEntries(new FormData(el('urgent-note-search')));
+    const target = el('urgent-note-list');
+    const searchId = ++urgentNoteSearch;
+    target.replaceChildren();
+    const notes = await request('/api/sales/urgent-notes?' + new URLSearchParams({q}));
+    if (searchId !== urgentNoteSearch) return;
+    if (!notes.length) {
+        target.textContent = '該当する記録はありません';
+        return;
+    }
+    table(target, ['受注番号', '件名', '取引先', '記録日', '記録者', '内容'], notes.map(note =>
+        [note.number, note.title, note.customer, note.recorded_on, note.author, note.body]));
+}
+
 async function showOrderHolds(detailPath, row) {
     const target = el('order-holds');
     target.replaceChildren();
@@ -682,6 +742,20 @@ async function refreshDraftQuotes() {
             el('quote-detail').hidden = false;
         };
         return [quote.number, quote.title, quote.customer, quote.expires_on, yen(quote.total), button];
+    }));
+}
+
+async function refreshAcceptedQuotes() {
+    const quotes = await request('/api/sales/accepted-quotes');
+    if (!quotes.length) {
+        el('accepted-quote-list').textContent = '採用済み見積はありません';
+        return;
+    }
+    table(el('accepted-quote-list'), ['見積番号', '見積件名', '取引先', '受注番号', '受注件名', '受注'], quotes.map(quote => {
+        const button = document.createElement('button');
+        button.textContent = '受注を開く';
+        button.onclick = run(() => show(quote));
+        return [quote.quote_number, quote.quote_title, quote.customer, quote.number, quote.title, button];
     }));
 }
 
@@ -753,7 +827,10 @@ run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(async () => {
         await refresh();
-        if (sales) await refreshDraftQuotes();
+        if (sales) {
+            await refreshDraftQuotes();
+            await refreshAcceptedQuotes();
+        }
     });
     const artworkHeading = document.createElement('h3');
     artworkHeading.textContent = '入稿ファイル（版）';
@@ -875,16 +952,23 @@ run(async () => {
             <div id="order-holds"></div>
         `);
         bind(el('create'), data => request(endpoint, data));
+        el('urgent-note-search').onsubmit = run(searchUrgentNotes);
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
         });
+        await refreshAcceptedQuotes();
     } else {
         const machineHeading = document.createElement('h3');
         machineHeading.textContent = '工程の作業順と設備';
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        const outsourcingHeading = document.createElement('h3');
+        outsourcingHeading.textContent = '外注先と戻り予定日';
+        const outsourcing = document.createElement('div');
+        outsourcing.id = 'outsourcing';
+        machines.after(outsourcingHeading, outsourcing);
         el('assign').insertAdjacentHTML('beforebegin', `
             <h3>返品登録</h3>
             <form id="return-shipment"><label>出荷明細<select name="shipment_line" required></select></label>
@@ -914,6 +998,8 @@ run(async () => {
             <h3>検品指摘と対応</h3>
             <form id="append-quality-resolution"><label>指摘<select name="finding" required></select></label><label>対応内容<textarea name="resolution" required></textarea></label><button>追記</button></form>
             <div id="quality-findings"></div>
+            <h4>不合格実績と指摘</h4>
+            <div id="failed-check-findings"></div>
         `);
         const appendQualityResolution = el('append-quality-resolution');
         bind(appendQualityResolution, async data => {
@@ -976,6 +1062,11 @@ run(async () => {
         machineFilter.onsubmit = run(showMachineSteps);
         if (master.machines.length) await showMachineSteps();
     }
+    const sitePlanHeading = document.createElement('h3');
+    sitePlanHeading.textContent = '納品先別の予定数';
+    const sitePlans = document.createElement('div');
+    sitePlans.id = 'site-plans';
+    el('lines').after(sitePlanHeading, sitePlans);
     const rows = await refresh();
     if (sales) await refreshDraftQuotes();
     else await openLinkedJob(rows);
