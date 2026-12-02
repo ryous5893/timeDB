@@ -139,6 +139,24 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showArtworkReviews(detailPath, row) {
+    const form = el('add-artwork-review');
+    const target = el('artwork-reviews');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {files, reviews, staff} = await request(detailPath + '/artwork-reviews');
+    if (current !== row) return;
+    const titles = new Map(files.map(file => [file.id, file.label + ' ' + file.version_label + '版 ' + file.filename]));
+    const latest = files.filter(file => file.latest);
+    options(form, 'file', latest.map(file => ({id: file.id, name: titles.get(file.id)})));
+    options(form, 'staff', staff);
+    form.querySelector('button').disabled = !latest.length || !staff.length;
+    const decisions = {approved: '承認', returned: '差し戻し'};
+    table(target, ['入稿ファイル', '審査担当', '結果', '備考', '審査日時'], reviews.map(review =>
+        [titles.get(review.file_id), review.reviewer, decisions[review.decision] ?? review.decision,
+         review.note, review.checked_on]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +190,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showArtworkReviews(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +448,16 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>入稿の審査</h3>
+            <form id="add-artwork-review"><label>最新版<select name="file" required></select></label><label>審査担当<select name="staff" required></select></label><label>結果<select name="decision"><option value="approved">承認</option><option value="returned">差し戻し</option></select></label><label>備考<input name="note"></label><button>登録</button></form>
+            <div id="artwork-reviews"></div>
+        `);
+        const form = el('add-artwork-review');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/artwork-reviews', data);
+            form.reset();
+        });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {

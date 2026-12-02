@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-reviews', self.path):
+            return self.artwork_reviews(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,6 +256,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-reviews', self.path):
+            return self.add_artwork_review(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -329,6 +333,46 @@ class Handler(SimpleHTTPRequestHandler):
             amounts = [line['amount'] for line in quote['lines']]
             quote['total'] = None if None in amounts else sum(amounts)
         return list(quotes.values())
+
+    def artwork_reviews(self, db, order):
+        files = self.rows(db, """
+            SELECT f.id,f.filename,f.version_label,l.label,
+                   ROW_NUMBER() OVER (PARTITION BY f.line_id ORDER BY f.submitted_at DESC,f.id DESC)=1 AS latest
+            FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
+            WHERE l.order_id=? ORDER BY f.line_id,f.submitted_at DESC,f.id DESC
+        """, (order,))
+        reviews = self.rows(db, """
+            SELECT r.file_id,r.decision,r.note,r.checked_on,s.name AS reviewer
+            FROM artwork_reviews r JOIN artwork_files f ON f.id=r.file_id
+            JOIN order_lines l ON l.id=f.line_id LEFT JOIN staff s ON s.id=r.staff_id
+            WHERE l.order_id=? ORDER BY r.checked_on,r.id
+        """, (order,))
+        staff = self.rows(db, "SELECT id,name FROM staff WHERE active=1 AND department='production' ORDER BY id")
+        return {'files': files, 'reviews': reviews, 'staff': staff}
+
+    def add_artwork_review(self, db, order, data):
+        file_id = int(data.get('file', 0))
+        staff = int(data.get('staff', 0))
+        decision = data.get('decision')
+        note = data.get('note', '')
+        if decision not in ('approved', 'returned') or not isinstance(note, str):
+            raise ValueError('審査結果と備考を確認してください')
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production' AND active=1",
+                          (staff,)).fetchone():
+            raise ValueError('在籍中の担当者を選択してください')
+        latest = self.query(db, """
+            SELECT n.id FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
+            JOIN artwork_files n ON n.line_id=f.line_id
+            WHERE f.id=? AND l.order_id=? ORDER BY n.submitted_at DESC,n.id DESC LIMIT 1
+        """, (file_id, order)).fetchone()
+        if not latest:
+            raise LookupError('この受注の入稿ファイルが見つかりません')
+        if latest['id'] != file_id:
+            raise ValueError('最新版の入稿ファイルを選択してください')
+        review = self.query(db, """INSERT INTO artwork_reviews(file_id,staff_id,decision,note,checked_on)
+                                    VALUES(?,?,?,?,CURRENT_TIMESTAMP)""", (file_id,staff,decision,note.strip())).lastrowid
+        return {'id': review}
 
     def save_destination_split(self, db, order, data):
         line = int(data.get('line', 0))
