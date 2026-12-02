@@ -90,7 +90,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
-                'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
+                'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
@@ -182,6 +182,9 @@ class Handler(SimpleHTTPRequestHandler):
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
         quantity = int(data.get('quantity', 0))
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM products WHERE id=? AND active=1', (product,)).fetchone():
+            raise ValueError('現在取り扱っている商品を選択してください')
         site = self.query(db, 'SELECT id FROM sites WHERE customer_id=? ORDER BY id LIMIT 1', (customer,)).fetchone()
         if not site:
             raise ValueError('取引先の納品先がありません')
