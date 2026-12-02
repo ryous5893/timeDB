@@ -44,8 +44,8 @@ async function showStepMachines(detailPath, job) {
     const steps = await request(detailPath + '/step-machines');
     if (current?.id !== job.id) return;
     if (steps.length) {
-        table(target, ['工程', '設備名'], steps.map(step =>
-            [step.process, step.machine ?? '未割当']));
+        table(target, ['作業順', '工程', '設備名'], steps.map(step =>
+            [step.sequence ?? '未設定', step.process, step.machine ?? '未割当']));
     } else {
         target.textContent = '工程はありません';
     }
@@ -54,20 +54,56 @@ async function showStepMachines(detailPath, job) {
 
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
+let machineStepsRequest = 0;
+async function showMachineSteps() {
+    const {machine, on} = Object.fromEntries(new FormData(el('machine-filter')));
+    const target = el('machine-step-list');
+    const requestId = ++machineStepsRequest;
+    target.replaceChildren();
+    const steps = await request('/api/production/machine-steps?' + new URLSearchParams({machine, on}));
+    if (requestId !== machineStepsRequest) return;
+    if (!steps.length) {
+        target.textContent = 'この設備・日付の工程はありません';
+        return;
+    }
+    table(target, ['作業指示', '件名', '納期', '順序', '工程', '状態'], steps.map(step =>
+        [step.number, step.title, step.due_on, step.sequence, step.process ?? '工程名なし',
+         states[step.state] ?? step.state]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related] = await Promise.all([
+    const [items, related, lineJobs] = await Promise.all([
         request(detailPath),
-        request(detailPath + (sales ? '/invoices' : '/sites'))
+        request(detailPath + (sales ? '/invoices' : '/sites')),
+        sales ? request(detailPath + '/line-jobs') : []
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
-    table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数'], items.map(item =>
-        [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
+    const jobLinks = item => {
+        const jobs = lineJobs.filter(job => job.line_id === item.id);
+        if (!jobs.length) return '未作成';
+        const cell = document.createElement('span');
+        jobs.forEach((job, index) => {
+            if (index) cell.append('、');
+            const link = document.createElement('a');
+            link.href = '/production/?job=' + job.job_id;
+            link.textContent = job.number;
+            cell.append(link);
+        });
+        return cell;
+    };
+    table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数', ...(sales ? ['作業指示'] : [])],
+        items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
+            ...(sales ? [jobLinks(item)] : [])]));
     if (sales) {
+        el('order-due-on').textContent = row.due_on || '未設定';
         el('confirm').disabled = row.status !== 'draft';
+        await showDestinationSplits(detailPath, row, items);
+        if (current?.id !== row.id) return;
         showInvoices(related);
+        await showTasks(detailPath, row);
     }
     else {
         const form = el('deliver');
@@ -80,6 +116,19 @@ async function show(row) {
     }
 }
 
+async function showTasks(detailPath, order) {
+    const target = el('tasks');
+    target.replaceChildren();
+    const tasks = await request(detailPath + '/tasks');
+    if (current?.id !== order.id) return;
+    if (!tasks.length) {
+        target.textContent = '残っている確認タスクはありません';
+        return;
+    }
+    table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
+        [task.title, task.staff, task.due_on]));
+}
+
 function showInvoices(invoices) {
     const target = el('invoices');
     if (!invoices.length) {
@@ -89,6 +138,33 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+async function showDestinationSplits(detailPath, order, items) {
+    const form = el('destination-split');
+    const button = form.querySelector('button');
+    const plans = el('destination-plans');
+    plans.hidden = order.status !== 'confirmed';
+    if (plans.hidden) return;
+    button.disabled = true;
+    const sites = await request(detailPath + '/destination-splits');
+    if (current?.id !== order.id) return;
+    options(form, 'line', items, 'label');
+    const line = form.elements.line;
+    const site = form.elements.site;
+    const quantity = form.elements.quantity;
+    site.onchange = () => {
+        const plan = sites.find(item => item.line_id === Number(line.value) && item.id === Number(site.value));
+        quantity.value = plan?.quantity ?? 0;
+    };
+    line.onchange = () => {
+        const choices = sites.filter(item => item.line_id === Number(line.value));
+        const distinct = [...new Map(choices.map(item => [item.id, item])).values()];
+        options(form, 'site', distinct, 'label');
+        site.onchange();
+        button.disabled = !distinct.length;
+    };
+    line.onchange();
 }
 
 function run(action) {
@@ -104,6 +180,12 @@ async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
     if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
+    if (!sales && el('job-sort').value === 'due') {
+        rows.sort((left, right) => {
+            if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
+            return left.due_on.localeCompare(right.due_on);
+        });
+    }
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -118,6 +200,17 @@ async function refresh() {
             el('detail').hidden = true;
         }
     }
+    return rows;
+}
+
+// Opens the job given as ?job=<id>, e.g. when coming from a sales order line.
+async function openLinkedJob(rows) {
+    const id = new URLSearchParams(location.search).get('job');
+    if (id === null) return;
+    const job = rows?.find(row => String(row.id) === id);
+    if (!job) throw new Error('指定された作業指示が見つかりません');
+    await show(job);
+    el('detail').scrollIntoView();
 }
 
 async function refreshDraftQuotes() {
@@ -139,6 +232,15 @@ async function refreshDraftQuotes() {
             } else {
                 el('quote-lines').textContent = '明細はありません';
             }
+            const extend = el('extend-quote');
+            extend.reset();
+            extend.elements.expires_on.min = quote.expires_on ?? '';
+            extend.onsubmit = run(async () => {
+                const {expires_on} = Object.fromEntries(new FormData(extend));
+                const result = await request('/api/sales/quotes/' + quote.id + '/extend', {expires_on});
+                await refreshDraftQuotes();
+                el('message').textContent = result.number + ' の有効期限を ' + result.expires_on + ' に延長しました';
+            });
             el('quote-detail').hidden = false;
         };
         return [quote.number, quote.title, quote.customer, quote.expires_on, yen(quote.total), button];
@@ -151,6 +253,26 @@ function bind(form, action) {
         await action(data);
         el('message').textContent = '登録しました';
         await refresh();
+    });
+}
+
+function bindOrderQuantity(input) {
+    const target = el('quantity-error');
+    const message = '数量は1以上の整数で入力してください';
+
+    input.addEventListener('input', () => {
+        const value = input.value;
+        const invalid = value && (!/^\d+$/.test(value) || BigInt(value) > 9223372036854775807n);
+        input.setCustomValidity(invalid ? message : '');
+        input.removeAttribute('aria-invalid');
+        target.textContent = '';
+    });
+    input.addEventListener('invalid', event => {
+        event.preventDefault();
+        input.setAttribute('aria-invalid', 'true');
+        target.textContent = input.validity.valueMissing && !input.validity.badInput
+            ? '数量を入力してください' : message;
+        input.focus();
     });
 }
 
@@ -184,11 +306,26 @@ run(async () => {
     if (sales) {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
+        el('confirm').insertAdjacentHTML('afterend', `
+            <div id="destination-plans" hidden><h3>納品先ごとの予定数</h3>
+            <form id="destination-split">
+            <label>対象明細<select name="line" required></select></label>
+            <label>納品先<select name="site" required></select></label>
+            <label>予定数<input type="number" name="quantity" min="0" required></label>
+            <button>保存</button></form></div>
+        `);
+        bind(el('destination-split'), data => request(endpoint + '/' + current.id + '/destination-splits', data));
         const invoiceHeading = document.createElement('h3');
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
+        const taskHeading = document.createElement('h3');
+        taskHeading.textContent = '残っている確認タスク';
+        const tasks = document.createElement('div');
+        tasks.id = 'tasks';
+        el('lines').after(taskHeading, tasks);
+        bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
@@ -196,15 +333,28 @@ run(async () => {
         });
     } else {
         const machineHeading = document.createElement('h3');
-        machineHeading.textContent = '工程の設備';
+        machineHeading.textContent = '工程の作業順と設備';
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
-        options(el('assign'), 'owner', master.staff);
+        const assign = el('assign');
+        options(assign, 'owner', master.staff);
+        if (!master.staff.length) {
+            assign.elements.owner.add(new Option('選択できる担当者がいません', ''));
+            assign.querySelector('button').disabled = true;
+        }
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        el('job-sort').onchange = run(refresh);
+        const machineFilter = el('machine-filter');
+        options(machineFilter, 'machine', master.machines.map(machine =>
+            ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
+        machineFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        machineFilter.onsubmit = run(showMachineSteps);
+        if (master.machines.length) await showMachineSteps();
     }
-    await refresh();
+    const rows = await refresh();
     if (sales) await refreshDraftQuotes();
+    else await openLinkedJob(rows);
 })();
