@@ -87,6 +87,22 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
+            # Every inspection is listed, so a failed first check stays visible
+            # next to the re-inspection that later passed.
+            return self.rows(db, """SELECT q.id,s.sequence,t.name AS process,r.id AS run_id,
+                                           r.started_on,r.ended_on,q.outcome,q.inspected,q.rejected,
+                                           ROW_NUMBER() OVER (PARTITION BY s.id
+                                               ORDER BY r.started_on,r.id,q.id) AS attempt,
+                                           (SELECT group_concat(f.finding || COALESCE('→' || f.resolution,''), '、')
+                                            FROM quality_findings f WHERE f.check_id=q.id) AS findings
+                                    FROM quality_checks q
+                                    JOIN step_runs r ON r.id=q.run_id
+                                    JOIN process_steps s ON s.id=r.step_id
+                                    LEFT JOIN process_types t ON t.id=s.process_id
+                                    WHERE s.job_id=?
+                                    ORDER BY s.sequence IS NULL,s.sequence,s.id,attempt""",
+                             (int(match[1]),))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),

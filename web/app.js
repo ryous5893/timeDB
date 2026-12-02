@@ -38,6 +38,26 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showQualityChecks(detailPath, job) {
+    const target = el('quality-checks');
+    target.replaceChildren();
+    const checks = await request(detailPath + '/quality-checks');
+    if (current?.id !== job.id) return;
+    if (!checks.length) {
+        target.textContent = '検品記録はありません';
+        return;
+    }
+    const outcomes = {passed: '合格', failed: '不合格'};
+    table(target, ['工程', '区分', '実績番号', '開始', '終了', '結果', '検品数', '不良数', '指摘・対応'],
+        checks.map(check => [
+            (check.sequence == null ? '' : check.sequence + ' ') + (check.process ?? '工程名なし'),
+            check.attempt === 1 ? '初回検品' : '再検品（' + (check.attempt - 1) + '回目）',
+            check.run_id, check.started_on, check.ended_on,
+            outcomes[check.outcome] ?? check.outcome,
+            check.inspected, check.rejected, check.findings
+        ]));
+}
+
 async function showStepMachines(detailPath, job) {
     const target = el('step-machines');
     target.hidden = true;
@@ -77,6 +97,7 @@ async function show(row) {
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
         await showStepMachines(detailPath, row);
+        await showQualityChecks(detailPath, row);
     }
 }
 
@@ -200,6 +221,11 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        const qualityHeading = document.createElement('h3');
+        qualityHeading.textContent = '検品結果（初回・再検品）';
+        const quality = document.createElement('div');
+        quality.id = 'quality-checks';
+        machines.after(qualityHeading, quality);
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
