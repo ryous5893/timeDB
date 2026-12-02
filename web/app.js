@@ -134,6 +134,19 @@ async function showQualityFindings(detailPath, row) {
     }));
 }
 
+async function showFailedCheckFindings(detailPath, job) {
+    const target = el('failed-check-findings');
+    target.replaceChildren();
+    const rows = await request(detailPath + '/failed-check-findings');
+    if (current?.id !== job.id) return;
+    if (!rows.length) {
+        target.textContent = '不合格の検品実績はありません';
+        return;
+    }
+    table(target, ['工程', '実績の開始', '実績の終了', '検品数', '不良数', '指摘'], rows.map(row =>
+        [row.process, row.started_on, row.ended_on, row.inspected, row.rejected, row.finding ?? '指摘なし']));
+}
+
 async function showQualityRuns(detailPath, job) {
     const form = el('quality-check');
     const button = form.querySelector('button');
@@ -358,6 +371,7 @@ async function show(row) {
         }
         if (current !== row) return;
         await showQualityFindings(detailPath, row);
+        await showFailedCheckFindings(detailPath, row);
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
@@ -919,6 +933,8 @@ run(async () => {
             <h3>検品指摘と対応</h3>
             <form id="append-quality-resolution"><label>指摘<select name="finding" required></select></label><label>対応内容<textarea name="resolution" required></textarea></label><button>追記</button></form>
             <div id="quality-findings"></div>
+            <h4>不合格実績と指摘</h4>
+            <div id="failed-check-findings"></div>
         `);
         const appendQualityResolution = el('append-quality-resolution');
         bind(appendQualityResolution, async data => {
