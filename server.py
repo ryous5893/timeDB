@@ -210,8 +210,15 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if url.path == '/api/production/jobs':
             filters = parse_qs(url.query)
-            overdue_only = 'overdue' in filters.get('outsourcing', [])
-            include_cancelled = 'include' in filters.get('cancelled', [])
+            if (set(filters) - {'outsourcing', 'owner', 'cancelled'}
+                    or filters.get('outsourcing', ['overdue']) != ['overdue']
+                    or filters.get('owner', ['none']) != ['none']
+                    or filters.get('cancelled', ['include']) != ['include']):
+                raise ValueError('絞り込み条件が不正です')
+            overdue_only = 'outsourcing' in filters
+            unassigned_only = 'owner' in filters
+            include_cancelled = 'cancelled' in filters
+            # "Unassigned" = no owner set, or the owner no longer exists in staff.
             return self.rows(db, """SELECT j.*,s.name AS owner,
                                            EXISTS (SELECT 1 FROM job_due_changes c
                                                    WHERE c.job_id=j.id AND c.acknowledged_at IS NULL
@@ -232,7 +239,8 @@ class Handler(SimpleHTTPRequestHandler):
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     ))
-                                    ORDER BY j.id""", (include_cancelled, overdue_only))
+                                      AND (NOT ? OR s.id IS NULL)
+                                    ORDER BY j.id""", (include_cancelled, overdue_only, unassigned_only))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l

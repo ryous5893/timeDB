@@ -610,12 +610,15 @@ function run(action) {
 
 async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
+    const unassignedOnly = !sales && el('unassigned-only').checked;
     const includeCancelled = !sales && el('include-cancelled-orders').checked;
     const filters = new URLSearchParams();
     if (overdueOnly) filters.set('outsourcing', 'overdue');
+    if (unassignedOnly) filters.set('owner', 'none');
     if (includeCancelled) filters.set('cancelled', 'include');
     const rows = await request(filters.size ? endpoint + '?' + filters : endpoint);
     if (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
+        el('unassigned-only').checked !== unassignedOnly ||
         el('include-cancelled-orders').checked !== includeCancelled)) return;
     if (!sales && el('job-sort').value === 'due') {
         rows.sort((left, right) => {
@@ -1041,6 +1044,7 @@ run(async () => {
             <div id="job-due-changes"></div>
         `);
         el('overdue-outsourcing').onchange = run(refresh);
+        el('unassigned-only').onchange = run(refresh);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>出荷の受領</h3>
             <form id="shipment-receipt"><label>出荷<select name="shipment" required></select></label><label>受領状態<select name="status"><option value="not_received">未受領</option><option value="partial">一部受領</option><option value="received">受領済み</option></select></label><label>受領日<input name="received_on" type="date"></label><button>保存</button></form>
