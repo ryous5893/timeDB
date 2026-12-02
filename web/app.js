@@ -38,6 +38,42 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showShipmentReceipts(detailPath, row) {
+    const form = el('shipment-receipt');
+    const target = el('shipment-receipts');
+    const button = form.querySelector('button');
+    button.disabled = true;
+    target.replaceChildren();
+    const shipments = await request(detailPath + '/receipts');
+    if (current !== row) return;
+    const labels = {not_received: '未受領', partial: '一部受領', received: '受領済み'};
+    options(form, 'shipment', shipments.map(item => ({
+        id: item.id, name: [item.shipped_on, item.site, item.tracking, '#' + item.id].filter(Boolean).join(' / ')
+    })));
+    function updateDateInput() {
+        const received = form.elements.status.value !== 'not_received';
+        form.elements.received_on.required = received;
+        form.elements.received_on.disabled = !received;
+        if (!received) form.elements.received_on.value = '';
+    }
+    const applyShipment = () => {
+        const item = shipments.find(shipment => shipment.id === Number(form.elements.shipment.value));
+        form.elements.status.value = item?.status ?? 'not_received';
+        form.elements.received_on.value = item?.received_on ?? '';
+        updateDateInput();
+    };
+    form.elements.shipment.onchange = applyShipment;
+    form.elements.status.onchange = updateDateInput;
+    applyShipment();
+    button.disabled = !shipments.length;
+    if (!shipments.length) {
+        target.textContent = '受領を登録できる出荷はありません';
+        return;
+    }
+    table(target, ['出荷日', '納品先', '追跡番号', '受領状態', '受領日'], shipments.map(item =>
+        [item.shipped_on, item.site, item.tracking, labels[item.status ?? 'not_received'], item.received_on]));
+}
+
 async function showShipmentCancellations(detailPath, job) {
     const target = el('shipment-cancellations');
     target.replaceChildren();
@@ -311,6 +347,8 @@ async function show(row) {
         await showStepMachines(detailPath, row);
         if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
+        if (current !== row) return;
+        await showShipmentReceipts(detailPath, row);
     }
     if (current?.id === row.id) await showArtworkVersions(detailPath, row);
 }
@@ -823,6 +861,16 @@ run(async () => {
             <div id="job-due-changes"></div>
         `);
         el('overdue-outsourcing').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>出荷の受領</h3>
+            <form id="shipment-receipt"><label>出荷<select name="shipment" required></select></label><label>受領状態<select name="status"><option value="not_received">未受領</option><option value="partial">一部受領</option><option value="received">受領済み</option></select></label><label>受領日<input name="received_on" type="date"></label><button>保存</button></form>
+            <div id="shipment-receipts"></div>
+        `);
+        const shipmentReceipt = el('shipment-receipt');
+        bind(shipmentReceipt, async data => {
+            await request(endpoint + '/' + current.id + '/receipts', data);
+            shipmentReceipt.reset();
+        });
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
         el('detail').insertAdjacentHTML('beforeend', `
