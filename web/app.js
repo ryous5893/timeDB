@@ -284,6 +284,31 @@ function showInvoices(invoices) {
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
 }
 
+function showReturns(returns) {
+    const target = el('returns');
+    if (!returns.length) {
+        target.textContent = '返品履歴はありません';
+        return;
+    }
+    table(target, ['返品番号', '作業指示', '出荷日', '納品先', '追跡番号', '明細', '返品数', '返品理由'],
+        returns.map(record => [record.id, record.job_number, record.shipped_on, record.site,
+            record.tracking, record.label, record.quantity, record.reason]));
+}
+
+async function showInvoiceLines(detailPath, order) {
+    const target = el('invoice-lines');
+    target.replaceChildren();
+    const lines = await request(detailPath + '/invoice-lines');
+    if (current?.id !== order.id) return;
+    if (!lines.length) {
+        target.textContent = '請求明細はありません';
+        return;
+    }
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(target, ['請求番号', '明細', '数量', '明細金額'], lines.map(line =>
+        [line.number, line.label, line.quantity, yen(line.amount)]));
+}
+
 async function showDestinationSplits(detailPath, order, items) {
     const form = el('destination-split');
     const button = form.querySelector('button');
