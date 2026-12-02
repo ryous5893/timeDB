@@ -677,6 +677,20 @@ async function refreshDraftQuotes() {
     }));
 }
 
+async function refreshAcceptedQuotes() {
+    const quotes = await request('/api/sales/accepted-quotes');
+    if (!quotes.length) {
+        el('accepted-quote-list').textContent = '採用済み見積はありません';
+        return;
+    }
+    table(el('accepted-quote-list'), ['見積番号', '見積件名', '取引先', '受注番号', '受注件名', '受注'], quotes.map(quote => {
+        const button = document.createElement('button');
+        button.textContent = '受注を開く';
+        button.onclick = run(() => show(quote));
+        return [quote.quote_number, quote.quote_title, quote.customer, quote.number, quote.title, button];
+    }));
+}
+
 async function showOrderPayments(detailPath, row) {
     const form = el('add-payment');
     const target = el('payment-history');
@@ -745,7 +759,10 @@ run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(async () => {
         await refresh();
-        if (sales) await refreshDraftQuotes();
+        if (sales) {
+            await refreshDraftQuotes();
+            await refreshAcceptedQuotes();
+        }
     });
     const artworkHeading = document.createElement('h3');
     artworkHeading.textContent = '入稿ファイル（版）';
@@ -866,6 +883,7 @@ run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
         });
+        await refreshAcceptedQuotes();
     } else {
         const machineHeading = document.createElement('h3');
         machineHeading.textContent = '工程の作業順と設備';

@@ -161,6 +161,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
+        if self.path == '/api/sales/accepted-quotes':
+            return self.accepted_quotes(db)
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
@@ -491,6 +493,16 @@ class Handler(SimpleHTTPRequestHandler):
             amounts = [line['amount'] for line in quote['lines']]
             quote['total'] = None if None in amounts else sum(amounts)
         return list(quotes.values())
+
+    def accepted_quotes(self, db):
+        return self.rows(db, """SELECT q.number AS quote_number,q.title AS quote_title,
+                                       c.name AS customer,o.id,o.number,o.title,o.status,o.due_on
+                                FROM quotes q
+                                JOIN quote_conversions qc ON qc.quote_id=q.id
+                                JOIN orders o ON o.id=qc.order_id
+                                JOIN customers c ON c.id=o.customer_id
+                                WHERE q.status='accepted'
+                                ORDER BY q.number,q.id""")
 
     def artwork_reviews(self, db, order):
         files = self.rows(db, """
