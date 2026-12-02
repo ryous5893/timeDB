@@ -129,6 +129,16 @@ async function showReturnableLines(detailPath, job) {
     el('return-status').hidden = Boolean(eligible.length);
 }
 
+async function showInventoryLots(job) {
+    const lots = await request('/api/production/inventory-lots');
+    if (current?.id !== job.id) return;
+    const form = el('reserve-material');
+    options(form, 'lot', lots.map(lot => ({
+        id: lot.id, name: `${lot.name} ${lot.lot_code}（残数 ${lot.remaining ?? '不明'}）`
+    })));
+    form.querySelector('button').disabled = !lots.length;
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -165,6 +175,8 @@ async function show(row) {
     }
     else {
         await showReturnableLines(detailPath, row);
+        if (current?.id !== row.id) return;
+        await showInventoryLots(row);
         if (current?.id !== row.id) return;
         const form = el('deliver');
         const eligible = items.filter(item => item.order_status !== 'cancelled');
@@ -465,6 +477,11 @@ run(async () => {
             assign.querySelector('button').disabled = true;
         }
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
+        const reserve = el('reserve-material');
+        bind(reserve, async data => {
+            await request(endpoint + '/' + current.id + '/material-allocations', data);
+            reserve.reset();
+        });
         bindDelivery(el('deliver'));
         el('deliver').insertAdjacentHTML('afterend', '<h3>出荷取消</h3><div id="shipment-cancellations"></div>');
         el('overdue-outsourcing').onchange = run(refresh);
