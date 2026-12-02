@@ -415,6 +415,22 @@ async function show(row) {
         await showShipmentReceipts(detailPath, row);
     }
     if (current?.id === row.id) await showArtworkVersions(detailPath, row);
+    if (current?.id === row.id) await showRevisionQuantities(detailPath, row);
+}
+
+async function showRevisionQuantities(detailPath, row) {
+    const target = el('revision-quantities');
+    target.replaceChildren();
+    const lines = await request(detailPath + '/revision-quantities');
+    if (current?.id !== row.id) return;
+    if (!lines.length) {
+        target.textContent = '明細はありません';
+        return;
+    }
+    const withVersion = (quantity, version) => quantity == null ? null : quantity + '（第' + version + '版）';
+    table(target, ['明細', '初版', '承認済み', '未承認'], lines.map(line =>
+        [line.label, line.initial_quantity, withVersion(line.approved_quantity, line.approved_version),
+         withVersion(line.unapproved_quantity, line.unapproved_version)]));
 }
 
 async function showArtworkVersions(detailPath, row) {
@@ -610,12 +626,15 @@ function run(action) {
 
 async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
+    const unassignedOnly = !sales && el('unassigned-only').checked;
     const includeCancelled = !sales && el('include-cancelled-orders').checked;
     const filters = new URLSearchParams();
     if (overdueOnly) filters.set('outsourcing', 'overdue');
+    if (unassignedOnly) filters.set('owner', 'none');
     if (includeCancelled) filters.set('cancelled', 'include');
     const rows = await request(filters.size ? endpoint + '?' + filters : endpoint);
     if (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
+        el('unassigned-only').checked !== unassignedOnly ||
         el('include-cancelled-orders').checked !== includeCancelled)) return;
     if (!sales && el('job-sort').value === 'due') {
         rows.sort((left, right) => {
@@ -623,13 +642,15 @@ async function refresh() {
             return left.due_on.localeCompare(right.due_on);
         });
     }
-    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期',...(sales ? ['見込金額'] : []),'詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
         const status = states[row.status] ?? row.status;
         return [row.number, row.title, sales ? row.customer : row.owner,
-            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on, button];
+            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on,
+            ...(sales ? [yen(row.expected_amount)] : []), button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
@@ -845,6 +866,11 @@ run(async () => {
     const artworkVersions = document.createElement('div');
     artworkVersions.id = 'artwork-versions';
     el('lines').after(artworkHeading, artworkVersions);
+    const revisionHeading = document.createElement('h3');
+    revisionHeading.textContent = '数量の比較（初版・承認済み・未承認）';
+    const revisionQuantities = document.createElement('div');
+    revisionQuantities.id = 'revision-quantities';
+    el('lines').after(revisionHeading, revisionQuantities);
     if (sales) {
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>入稿ファイルの登録</h3>
@@ -1030,6 +1056,8 @@ run(async () => {
             reserve.reset();
         });
         bindDelivery(el('deliver'));
+        options(el('shift'), 'staff', master.staff);
+        bind(el('shift'), data => request('/api/production/shifts', data));
         el('deliver').insertAdjacentHTML('afterend', '<h3>出荷取消</h3><div id="shipment-cancellations"></div>');
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>納期変更の確認待ち</h3>
@@ -1040,6 +1068,7 @@ run(async () => {
         dutyFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
         dutyFilter.onsubmit = run(showStaffOnDuty);
         await showStaffOnDuty();
+        el('unassigned-only').onchange = run(refresh);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>出荷の受領</h3>
             <form id="shipment-receipt"><label>出荷<select name="shipment" required></select></label><label>受領状態<select name="status"><option value="not_received">未受領</option><option value="partial">一部受領</option><option value="received">受領済み</option></select></label><label>受領日<input name="received_on" type="date"></label><button>保存</button></form>
