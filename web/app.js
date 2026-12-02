@@ -135,6 +135,12 @@ async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
     if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
+    if (!sales && el('job-sort').value === 'due') {
+        rows.sort((left, right) => {
+            if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
+            return left.due_on.localeCompare(right.due_on);
+        });
+    }
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -240,6 +246,7 @@ run(async () => {
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        el('job-sort').onchange = run(refresh);
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
