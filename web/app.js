@@ -200,7 +200,12 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
-        options(el('assign'), 'owner', master.staff);
+        const assign = el('assign');
+        options(assign, 'owner', master.staff);
+        if (!master.staff.length) {
+            assign.elements.owner.add(new Option('選択できる担当者がいません', ''));
+            assign.querySelector('button').disabled = true;
+        }
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);

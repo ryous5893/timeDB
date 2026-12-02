@@ -91,7 +91,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
+                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
@@ -215,9 +215,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
-        updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
+        updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
+                                    WHERE id=? AND EXISTS (
+                                        SELECT 1 FROM staff
+                                        WHERE id=? AND department='production' AND active=1
+                                    )""", (owner, job, owner))
         if not updated.rowcount:
-            raise LookupError('作業指示が見つかりません')
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            raise ValueError('在籍中の制作担当者を選択してください')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
 
