@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-files', self.path):
+            return self.artwork_files(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,7 +256,34 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-files', self.path):
+            return self.add_artwork_file(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    def artwork_files(self, db, order):
+        return self.rows(db, """SELECT f.id,f.line_id,l.label,f.filename,f.version_label,f.submitted_at
+                                FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
+                                WHERE l.order_id=? ORDER BY f.line_id,f.submitted_at DESC,f.id DESC""", (order,))
+
+    def add_artwork_file(self, db, order, data):
+        line = int(data.get('line', 0))
+        filename = data.get('filename')
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError('ファイル名を入力してください')
+        filename = filename.strip()
+        version_label = data.get('version_label')
+        if not isinstance(version_label, str) or not version_label.strip():
+            raise ValueError('版を入力してください')
+        version_label = version_label.strip()
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM order_lines WHERE order_id=? AND id=?', (order, line)).fetchone():
+            raise LookupError('この受注の明細が見つかりません')
+        if self.query(db, 'SELECT 1 FROM artwork_files WHERE line_id=? AND version_label=?',
+                      (line, version_label)).fetchone():
+            raise ValueError('この明細には同じ版が登録されています')
+        file_id = self.query(db, """INSERT INTO artwork_files(line_id,filename,version_label,submitted_at)
+                                     VALUES(?,?,?,CURRENT_TIMESTAMP)""", (line,filename,version_label)).lastrowid
+        return {'id': file_id}
 
     def extend_quote(self, db, quote_id, data):
         expires_on = data.get('expires_on')

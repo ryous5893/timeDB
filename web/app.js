@@ -139,6 +139,18 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showArtworkFiles(detailPath, row, items) {
+    const form = el('add-artwork-file');
+    options(form, 'line', items, 'label');
+    form.querySelector('button').disabled = !items.length;
+    const target = el('artwork-files');
+    target.replaceChildren();
+    const files = await request(detailPath + '/artwork-files');
+    if (current !== row) return;
+    table(target, ['明細', '版', 'ファイル名', '入稿日時'], files.map(file =>
+        [file.label, file.version_label, file.filename, file.submitted_at]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +184,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showArtworkFiles(detailPath, row, items);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +442,16 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>入稿ファイル</h3>
+            <form id="add-artwork-file"><label>受注明細<select name="line" required></select></label><label>ファイル名<input name="filename" type="text" required></label><label>版<input name="version_label" type="text" required></label><button>登録</button></form>
+            <div id="artwork-files"></div>
+        `);
+        const form = el('add-artwork-file');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/artwork-files', data);
+            form.reset();
+        });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
