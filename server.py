@@ -81,7 +81,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def read(self, db):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
-            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+            return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     LEFT JOIN machines m ON m.id=s.machine_id
