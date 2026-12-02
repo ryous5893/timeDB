@@ -104,11 +104,13 @@ async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
     if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
-    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期',...(sales ? ['見込金額'] : []),'詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
-        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
+        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on,
+            ...(sales ? [yen(row.expected_amount)] : []), button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);

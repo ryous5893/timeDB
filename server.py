@@ -104,7 +104,19 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
         if self.path == '/api/sales/orders':
-            return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
+            # expected_amount = sum of (confirmed quantity x unit price) over the
+            # order's lines, using the same quantity as the order detail. It is
+            # NULL when the order has no lines or a line has no unit price.
+            return self.rows(db, """SELECT o.*,c.name AS customer,
+                                           (SELECT CASE WHEN COUNT(*)=0 OR COUNT(*)<>COUNT(a.amount)
+                                                        THEN NULL ELSE SUM(a.amount) END
+                                            FROM (SELECT l.unit_price*COALESCE(
+                                                      (SELECT rl.quantity FROM revision_lines rl
+                                                       JOIN approved_revisions r ON r.id=rl.revision_id
+                                                       WHERE rl.line_id=l.id AND r.order_id=l.order_id
+                                                       ORDER BY r.version DESC LIMIT 1),l.quantity) AS amount
+                                                  FROM order_lines l WHERE l.order_id=o.id) a) AS expected_amount
+                                    FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
             overdue_only = self.path.endswith('?outsourcing=overdue')
