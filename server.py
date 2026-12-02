@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import date
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -201,6 +202,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/receipts', self.path):
+            return self.shipment_receipts(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,6 +257,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/receipts', self.path):
+            return self.save_shipment_receipt(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -489,6 +494,42 @@ class Handler(SimpleHTTPRequestHandler):
                                    VALUES(?,?,?,?)""", (run, outcome, inspected, rejected)).lastrowid
         return {'id': check}
 
+    def shipment_receipts(self, db, job):
+        return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,t.label AS site,r.received_on,r.status
+                                FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
+                                LEFT JOIN shipment_receipts r ON r.shipment_id=s.id
+                                WHERE s.job_id=? AND s.voided_at IS NULL ORDER BY s.shipped_on,s.id""", (job,))
+
+    def save_shipment_receipt(self, db, job, data):
+        shipment_id = int(data.get('shipment', 0))
+        status = data.get('status')
+        if status not in ('not_received', 'partial', 'received'):
+            raise ValueError('受領状態を選択してください')
+        received_on = data.get('received_on') or None
+        if status == 'not_received' and received_on is not None:
+            raise ValueError('未受領の場合は受領日を空欄にしてください')
+        if status != 'not_received':
+            if not isinstance(received_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', received_on):
+                raise ValueError('受領日を入力してください')
+            try:
+                date.fromisoformat(received_on)
+            except ValueError:
+                raise ValueError('受領日を確認してください') from None
+        db.execute('BEGIN IMMEDIATE')
+        shipment = self.query(db, 'SELECT shipped_on,voided_at FROM shipments WHERE id=? AND job_id=?',
+                              (shipment_id,job)).fetchone()
+        if not shipment:
+            raise LookupError('この作業の出荷が見つかりません')
+        if shipment['voided_at'] is not None:
+            raise ValueError('取消済みの出荷には受領を登録できません')
+        if received_on and shipment['shipped_on'] and received_on < shipment['shipped_on'][:10]:
+            raise ValueError('受領日は出荷日以降を指定してください')
+        self.query(db, """INSERT INTO shipment_receipts(shipment_id,received_on,status) VALUES(?,?,?)
+                          ON CONFLICT(shipment_id) DO UPDATE SET received_on=excluded.received_on,
+                                                              status=excluded.status""",
+                   (shipment_id,received_on,status))
+        return {'id': shipment_id}
+
     def deliver(self, db, data):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
@@ -578,6 +619,13 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("""CREATE TABLE IF NOT EXISTS shipment_receipts (
+                            shipment_id INTEGER PRIMARY KEY REFERENCES shipments,
+                            received_on TEXT, status TEXT NOT NULL
+                          )""")
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))
