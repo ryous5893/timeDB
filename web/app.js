@@ -139,6 +139,23 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showQualityFindings(detailPath, row) {
+    const form = el('append-quality-resolution');
+    const target = el('quality-findings');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const findings = await request(detailPath + '/quality-findings');
+    if (current !== row) return;
+    options(form, 'finding', findings.map(item => ({id: item.id, name: '#' + item.id + ' ' + item.finding})));
+    form.querySelector('button').disabled = !findings.length;
+    table(target, ['工程', '実績の開始', '指摘', '対応内容'], findings.map(item => {
+        const resolution = document.createElement('span');
+        resolution.style.whiteSpace = 'pre-wrap';
+        resolution.textContent = item.resolution || '—';
+        return [item.process, item.started_on, item.finding, resolution];
+    }));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -206,6 +223,7 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        if (current === row) await showQualityFindings(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
 }
@@ -487,6 +505,16 @@ run(async () => {
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>検品指摘と対応</h3>
+            <form id="append-quality-resolution"><label>指摘<select name="finding" required></select></label><label>対応内容<textarea name="resolution" required></textarea></label><button>追記</button></form>
+            <div id="quality-findings"></div>
+        `);
+        const form = el('append-quality-resolution');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/quality-findings/resolution', data);
+            form.reset();
+        });
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));

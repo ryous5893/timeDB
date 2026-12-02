@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-findings', self.path):
+            return self.quality_findings(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,6 +256,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-findings/resolution', self.path):
+            return self.append_quality_resolution(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -488,6 +492,35 @@ class Handler(SimpleHTTPRequestHandler):
         check = self.query(db, """INSERT INTO quality_checks(run_id,outcome,inspected,rejected)
                                    VALUES(?,?,?,?)""", (run, outcome, inspected, rejected)).lastrowid
         return {'id': check}
+
+    def quality_findings(self, db, job):
+        return self.rows(db, """
+            SELECT f.id,f.finding,f.resolution,p.name AS process,r.started_on
+            FROM quality_findings f JOIN quality_checks c ON c.id=f.check_id
+            JOIN step_runs r ON r.id=c.run_id JOIN process_steps s ON s.id=r.step_id
+            LEFT JOIN process_types p ON p.id=s.process_id
+            WHERE s.job_id=? ORDER BY s.sequence,r.id,f.id
+        """, (job,))
+
+    def append_quality_resolution(self, db, job, data):
+        finding = int(data.get('finding', 0))
+        resolution = data.get('resolution')
+        if not isinstance(resolution, str) or not resolution.strip():
+            raise ValueError('対応内容を入力してください')
+        resolution = resolution.strip()
+        updated = self.query(db, """
+            UPDATE quality_findings
+            SET resolution=CASE WHEN resolution IS NULL OR TRIM(resolution)=''
+                                THEN ? ELSE resolution || char(10) || ? END
+            WHERE id=? AND EXISTS (
+                SELECT 1 FROM quality_checks c JOIN step_runs r ON r.id=c.run_id
+                JOIN process_steps s ON s.id=r.step_id
+                WHERE c.id=quality_findings.check_id AND s.job_id=?
+            )
+        """, (resolution,resolution,finding,job))
+        if not updated.rowcount:
+            raise LookupError('この作業の検品指摘が見つかりません')
+        return {'id': finding}
 
     def deliver(self, db, data):
         job = int(data.get('job', 0))
