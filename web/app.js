@@ -130,6 +130,32 @@ async function showMachineSteps() {
          states[step.state] ?? step.state]));
 }
 
+async function showDueChanges(detailPath, row) {
+    const target = el('job-due-changes');
+    target.replaceChildren();
+    const changes = await request(detailPath + '/due-changes');
+    if (current !== row) return;
+    if (!changes.length) {
+        target.textContent = '確認待ちの納期変更はありません';
+        return;
+    }
+    table(target, ['受注番号', '変更前', '変更後', '操作'], changes.map(change => {
+        const button = document.createElement('button');
+        button.textContent = '確認済みにする';
+        button.onclick = run(async () => {
+            button.disabled = true;
+            try {
+                await request(detailPath + '/due-changes/acknowledge', {change: change.id});
+                await refresh();
+            } catch (error) {
+                button.disabled = false;
+                throw error;
+            }
+        });
+        return [change.number, change.previous_due_on, change.requested_due_on, button];
+    }));
+}
+
 async function showReturnableLines(detailPath, job) {
     const form = el('return-shipment');
     const button = form.querySelector('button');
@@ -215,6 +241,8 @@ async function show(row) {
         items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
             ...(sales ? [jobLinks(item)] : [])]));
     if (sales) {
+        if (current !== row) return;
+        await showDueChangeForm(detailPath, row);
         el('order-due-on').textContent = row.due_on || '未設定';
         if (current !== row) return;
         await showArtworkFileForm(detailPath, row, items);
@@ -239,6 +267,8 @@ async function show(row) {
         if (current?.id !== row.id) return;
         await showInventoryLots(row);
         if (current?.id !== row.id) return;
+        if (current !== row) return;
+        await showDueChanges(detailPath, row);
         const assignment = el('assign');
         const owners = [{id: '', name: '未割当'}, ...master.staff];
         if (row.owner_id != null && !master.staff.some(staff => staff.id === row.owner_id)) {
@@ -450,6 +480,11 @@ async function showDestinationSplits(detailPath, order, items) {
     line.onchange();
 }
 
+async function showDueChangeForm(detailPath, row) {
+    el('due-change-form').hidden = row.status !== 'confirmed';
+    el('request-due-change').elements.due_on.value = row.due_on ?? '';
+}
+
 function run(action) {
     return async event => {
         event?.preventDefault();
@@ -478,7 +513,9 @@ async function refresh() {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
-        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
+        const status = states[row.status] ?? row.status;
+        return [row.number, row.title, sales ? row.customer : row.owner,
+            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on, button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
@@ -651,6 +688,15 @@ run(async () => {
             create.elements.product.add(new Option('取り扱い中の商品がありません', ''));
             create.querySelector('button').disabled = true;
         }
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>着手後の納期変更</h3>
+            <div id="due-change-form">            <form id="request-due-change"><label>変更後の納期<input name="due_on" type="date" required></label><button>制作へ連絡</button></form></div>
+        `);
+        const requestDueChange = el('request-due-change');
+        bind(requestDueChange, async data => {
+            await request(endpoint + '/' + current.id + '/due-change', data);
+            requestDueChange.reset();
+        });
         el('confirm').insertAdjacentHTML('afterend', `
             <div id="destination-plans" hidden><h3>納品先ごとの予定数</h3>
             <form id="destination-split">
@@ -772,6 +818,10 @@ run(async () => {
         });
         bindDelivery(el('deliver'));
         el('deliver').insertAdjacentHTML('afterend', '<h3>出荷取消</h3><div id="shipment-cancellations"></div>');
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>納期変更の確認待ち</h3>
+            <div id="job-due-changes"></div>
+        `);
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
