@@ -44,8 +44,8 @@ async function showStepMachines(detailPath, job) {
     const steps = await request(detailPath + '/step-machines');
     if (current?.id !== job.id) return;
     if (steps.length) {
-        table(target, ['工程', '設備名'], steps.map(step =>
-            [step.process, step.machine ?? '未割当']));
+        table(target, ['作業順', '工程', '設備名'], steps.map(step =>
+            [step.sequence ?? '未設定', step.process, step.machine ?? '未割当']));
     } else {
         target.textContent = '工程はありません';
     }
@@ -53,6 +53,23 @@ async function showStepMachines(detailPath, job) {
 }
 
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
+
+let machineStepsRequest = 0;
+async function showMachineSteps() {
+    const {machine, on} = Object.fromEntries(new FormData(el('machine-filter')));
+    const target = el('machine-step-list');
+    const requestId = ++machineStepsRequest;
+    target.replaceChildren();
+    const steps = await request('/api/production/machine-steps?' + new URLSearchParams({machine, on}));
+    if (requestId !== machineStepsRequest) return;
+    if (!steps.length) {
+        target.textContent = 'この設備・日付の工程はありません';
+        return;
+    }
+    table(target, ['作業指示', '件名', '納期', '順序', '工程', '状態'], steps.map(step =>
+        [step.number, step.title, step.due_on, step.sequence, step.process ?? '工程名なし',
+         states[step.state] ?? step.state]));
+}
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
@@ -68,6 +85,7 @@ async function show(row) {
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
+        await showTasks(detailPath, row);
     }
     else {
         const form = el('deliver');
@@ -78,6 +96,19 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+async function showTasks(detailPath, order) {
+    const target = el('tasks');
+    target.replaceChildren();
+    const tasks = await request(detailPath + '/tasks');
+    if (current?.id !== order.id) return;
+    if (!tasks.length) {
+        target.textContent = '残っている確認タスクはありません';
+        return;
+    }
+    table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
+        [task.title, task.staff, task.due_on]));
 }
 
 function showInvoices(invoices) {
@@ -196,6 +227,11 @@ run(async () => {
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
+        const taskHeading = document.createElement('h3');
+        taskHeading.textContent = '残っている確認タスク';
+        const tasks = document.createElement('div');
+        tasks.id = 'tasks';
+        el('lines').after(taskHeading, tasks);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
@@ -203,7 +239,7 @@ run(async () => {
         });
     } else {
         const machineHeading = document.createElement('h3');
-        machineHeading.textContent = '工程の設備';
+        machineHeading.textContent = '工程の作業順と設備';
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
@@ -212,6 +248,12 @@ run(async () => {
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
         el('unassigned-only').onchange = run(refresh);
+        const machineFilter = el('machine-filter');
+        options(machineFilter, 'machine', master.machines.map(machine =>
+            ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
+        machineFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        machineFilter.onsubmit = run(showMachineSteps);
+        if (master.machines.length) await showMachineSteps();
     }
     await refresh();
     if (sales) await refreshDraftQuotes();
