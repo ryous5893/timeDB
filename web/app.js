@@ -171,6 +171,8 @@ async function show(row) {
         await showDestinationSplits(detailPath, row, items);
         if (current?.id !== row.id) return;
         showInvoices(related);
+        await showInvoiceLines(detailPath, row);
+        if (current?.id !== row.id) return;
         await showTasks(detailPath, row);
     }
     else {
@@ -232,6 +234,20 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+async function showInvoiceLines(detailPath, order) {
+    const target = el('invoice-lines');
+    target.replaceChildren();
+    const lines = await request(detailPath + '/invoice-lines');
+    if (current?.id !== order.id) return;
+    if (!lines.length) {
+        target.textContent = '請求明細はありません';
+        return;
+    }
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(target, ['請求番号', '明細', '数量', '明細金額'], lines.map(line =>
+        [line.number, line.label, line.quantity, yen(line.amount)]));
 }
 
 async function showDestinationSplits(detailPath, order, items) {
@@ -423,7 +439,11 @@ run(async () => {
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
-        el('confirm').after(invoiceHeading, invoices);
+        const invoiceLineHeading = document.createElement('h4');
+        invoiceLineHeading.textContent = '請求明細';
+        const invoiceLines = document.createElement('div');
+        invoiceLines.id = 'invoice-lines';
+        el('confirm').after(invoiceHeading, invoices, invoiceLineHeading, invoiceLines);
         const taskHeading = document.createElement('h3');
         taskHeading.textContent = '残っている確認タスク';
         const tasks = document.createElement('div');

@@ -191,6 +191,13 @@ class Handler(SimpleHTTPRequestHandler):
                 SELECT *, billed-paid AS outstanding
                 FROM totals ORDER BY issued_on, number
             """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoice-lines', self.path):
+            return self.rows(db, """SELECT i.number,l.label,il.quantity,il.amount
+                                    FROM invoice_lines il
+                                    JOIN invoices i ON i.id=il.invoice_id
+                                    LEFT JOIN order_lines l ON l.id=il.line_id
+                                    WHERE i.order_id=?
+                                    ORDER BY i.issued_on,i.number,il.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
