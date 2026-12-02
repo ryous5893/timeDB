@@ -152,7 +152,7 @@ async function show(row) {
         });
         return cell;
     };
-    table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済', '残数', ...(sales ? ['作業指示'] : [])],
+    table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数', ...(sales ? ['作業指示'] : [])],
         items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
             ...(sales ? [jobLinks(item)] : [])]));
     if (sales) {

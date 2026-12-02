@@ -16,21 +16,23 @@ import webbrowser
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'company.sqlite'
 LOG = logging.getLogger('sql')
-ORDER_LINES = """
+NET_SHIPMENT_QUANTITY = """MAX(0,sl.quantity-COALESCE(
+    (SELECT SUM(r.quantity) FROM returns r WHERE r.shipment_line_id=sl.id),0))"""
+ORDER_LINES = f"""
 SELECT l.id,l.label,l.order_id,
        COALESCE((SELECT rl.quantity FROM revision_lines rl
                  JOIN approved_revisions r ON r.id=rl.revision_id
                  WHERE rl.line_id=l.id AND r.order_id=l.order_id
                  ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
-       COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
+       COALESCE((SELECT SUM({NET_SHIPMENT_QUANTITY}) FROM shipment_lines sl
                  JOIN shipments s ON s.id=sl.shipment_id
                  WHERE sl.line_id=l.id AND s.voided_at IS NULL),0) AS delivered
 FROM order_lines l
 WHERE l.order_id=? ORDER BY l.id
 """
-JOB_LINES = """
+JOB_LINES = f"""
 SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,o.status AS order_status,
-       COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
+       COALESCE((SELECT SUM({NET_SHIPMENT_QUANTITY}) FROM shipment_lines sl
                  JOIN shipments s ON s.id=sl.shipment_id
                  WHERE sl.line_id=l.id AND s.job_id=jl.job_id
                    AND s.voided_at IS NULL),0) AS delivered
@@ -508,9 +510,9 @@ class Handler(SimpleHTTPRequestHandler):
                           (site, allocation['customer_id'])).fetchone():
             raise ValueError('受注の取引先に属する納品先を指定してください')
 
-        delivered = self.query(db, """
-            SELECT COALESCE(SUM(sl.quantity),0) AS order_total,
-                   COALESCE(SUM(CASE WHEN s.job_id=? THEN sl.quantity ELSE 0 END),0) AS job_total
+        delivered = self.query(db, f"""
+            SELECT COALESCE(SUM({NET_SHIPMENT_QUANTITY}),0) AS order_total,
+                   COALESCE(SUM(CASE WHEN s.job_id=? THEN {NET_SHIPMENT_QUANTITY} ELSE 0 END),0) AS job_total
             FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
             WHERE sl.line_id=? AND s.voided_at IS NULL
         """, (job,line)).fetchone()
