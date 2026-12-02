@@ -191,6 +191,26 @@ function bind(form, action) {
     });
 }
 
+function bindOrderQuantity(input) {
+    const target = el('quantity-error');
+    const message = '数量は1以上の整数で入力してください';
+
+    input.addEventListener('input', () => {
+        const value = input.value;
+        const invalid = value && (!/^\d+$/.test(value) || BigInt(value) > 9223372036854775807n);
+        input.setCustomValidity(invalid ? message : '');
+        input.removeAttribute('aria-invalid');
+        target.textContent = '';
+    });
+    input.addEventListener('invalid', event => {
+        event.preventDefault();
+        input.setAttribute('aria-invalid', 'true');
+        target.textContent = input.validity.valueMissing && !input.validity.badInput
+            ? '数量を入力してください' : message;
+        input.focus();
+    });
+}
+
 function bindDelivery(form) {
     const submit = form.querySelector('button');
     let attempt;
@@ -231,6 +251,7 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});

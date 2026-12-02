@@ -216,7 +216,15 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
-        quantity = int(data.get('quantity', 0))
+        raw_quantity = data.get('quantity')
+        if isinstance(raw_quantity, str):
+            try:
+                raw_quantity = int(raw_quantity)
+            except ValueError:
+                raw_quantity = None
+        if type(raw_quantity) is not int or not 0 < raw_quantity <= 2**63 - 1:
+            raise ValueError('数量は1以上の整数で入力してください')
+        quantity = raw_quantity
         site = self.query(db, 'SELECT id FROM sites WHERE customer_id=? ORDER BY id LIMIT 1', (customer,)).fetchone()
         if not site:
             raise ValueError('取引先の納品先がありません')
