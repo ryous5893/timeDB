@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds', self.path):
+            return self.order_holds(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,6 +256,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds/release', self.path):
+            return self.release_order_hold(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -304,6 +308,25 @@ class Handler(SimpleHTTPRequestHandler):
         returned = self.query(db, 'INSERT INTO returns(shipment_line_id,quantity,reason) VALUES(?,?,?)',
                               (shipment_line, quantity, reason.strip())).lastrowid
         return {'id': returned}
+
+    def order_holds(self, db, order):
+        return self.rows(db, """SELECT id,reason,opened_on,released_on
+                                FROM order_holds WHERE order_id=? ORDER BY opened_on,id""", (order,))
+
+    def release_order_hold(self, db, order, data):
+        hold = int(data.get('hold', 0))
+        updated = self.query(db, """
+            UPDATE order_holds SET released_on=date('now','+9 hours')
+            WHERE id=? AND order_id=? AND (released_on IS NULL OR released_on='')
+        """, (hold,order))
+        if not updated.rowcount:
+            record = self.query(db, 'SELECT released_on FROM order_holds WHERE id=? AND order_id=?',
+                                (hold,order)).fetchone()
+            if not record:
+                raise LookupError('この受注の保留が見つかりません')
+            raise ValueError('この保留はすでに解除されています')
+        record = self.query(db, 'SELECT released_on FROM order_holds WHERE id=?', (hold,)).fetchone()
+        return {'id': hold, 'released_on': record['released_on']}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,

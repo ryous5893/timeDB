@@ -139,6 +139,36 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showOrderHolds(detailPath, row) {
+    const target = el('order-holds');
+    target.replaceChildren();
+    const holds = await request(detailPath + '/holds');
+    if (current !== row) return;
+    if (!holds.length) {
+        target.textContent = '保留の記録はありません';
+        return;
+    }
+    table(target, ['理由', '保留日', '解除日', '操作'], holds.map(hold => {
+        let action = '解除済み';
+        if (!hold.released_on) {
+            action = document.createElement('button');
+            action.textContent = '解除';
+            action.onclick = run(async () => {
+                action.disabled = true;
+                try {
+                    const saved = await request(detailPath + '/holds/release', {hold: hold.id});
+                    el('message').textContent = saved.released_on + ' の日付で保留を解除しました';
+                    await refresh();
+                } catch (error) {
+                    action.disabled = false;
+                    throw error;
+                }
+            });
+        }
+        return [hold.reason, hold.opened_on, hold.released_on || '—', action];
+    }));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +202,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showOrderHolds(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +460,10 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>保留と解除履歴</h3>
+            <div id="order-holds"></div>
+        `);
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
