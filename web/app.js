@@ -320,8 +320,29 @@ async function showTasks(detailPath, order) {
         target.textContent = '残っている確認タスクはありません';
         return;
     }
-    table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
-        [task.title, task.staff, task.due_on]));
+    table(target, ['確認内容', '担当', '期限', '完了日'], tasks.map(task => {
+        const form = document.createElement('form');
+        const date = document.createElement('input');
+        date.type = 'date';
+        date.required = true;
+        date.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        date.setAttribute('aria-label', task.title + 'の完了日');
+        const submit = document.createElement('button');
+        submit.textContent = '完了にする';
+        form.append(date, submit);
+        form.onsubmit = run(async () => {
+            submit.disabled = true;
+            try {
+                await request(detailPath + '/tasks/complete', {task: task.id, closed_on: date.value});
+                el('message').textContent = '完了日を登録しました';
+                await refresh();
+            } catch (error) {
+                submit.disabled = false;
+                throw error;
+            }
+        });
+        return [task.title, task.staff, task.due_on, form];
+    }));
 }
 
 async function showArtworkReviews(detailPath, row) {

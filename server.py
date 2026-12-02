@@ -311,6 +311,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reserve_material(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks/complete', self.path):
+            return self.complete_sales_task(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
             return self.record_quality_check(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds/release', self.path):
@@ -368,6 +370,25 @@ class Handler(SimpleHTTPRequestHandler):
         # Only the expiry changes; the quote number and lines stay as they are.
         self.query(db, 'UPDATE quotes SET expires_on=? WHERE id=?', (expires_on, quote_id))
         return {'id': quote_id, 'number': quote['number'], 'expires_on': expires_on}
+
+    def complete_sales_task(self, db, order, data):
+        task = int(data.get('task', 0))
+        closed_on = data.get('closed_on')
+        if not isinstance(closed_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', closed_on):
+            raise ValueError('完了日を入力してください')
+        try:
+            date.fromisoformat(closed_on)
+        except ValueError:
+            raise ValueError('完了日を入力してください') from None
+        updated = self.query(db, """
+            UPDATE sales_tasks SET closed_on=?
+            WHERE id=? AND order_id=? AND (closed_on IS NULL OR closed_on='')
+        """, (closed_on,task,order))
+        if not updated.rowcount:
+            if not self.query(db, 'SELECT 1 FROM sales_tasks WHERE id=? AND order_id=?', (task,order)).fetchone():
+                raise LookupError('この受注の確認タスクが見つかりません')
+            raise ValueError('この確認タスクはすでに完了しています')
+        return {'id': task, 'closed_on': closed_on}
 
     def create_return(self, db, job, data):
         shipment_line = int(data.get('shipment_line', 0))
