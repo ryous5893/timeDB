@@ -125,7 +125,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def create_order(self, db, data):
         title = str(data.get('title', ''))
-        if not title:
+        if not title.strip():
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
