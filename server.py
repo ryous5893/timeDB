@@ -255,7 +255,7 @@ class Handler(SimpleHTTPRequestHandler):
                                   (int(match[1]),)).fetchone()
             if not customer:
                 raise LookupError('取引先が見つかりません')
-            terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
+            terms = self.rows(db, """SELECT billing_closing_day,payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
         if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
@@ -1075,6 +1075,9 @@ def main():
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')
+            columns = db.execute('PRAGMA table_info(customer_terms)')
+            if not any(column[1] == 'billing_closing_day' for column in columns):
+                db.execute('ALTER TABLE customer_terms ADD COLUMN billing_closing_day TEXT')
             db.execute("""CREATE TABLE IF NOT EXISTS shipment_receipts (
                             shipment_id INTEGER PRIMARY KEY REFERENCES shipments,
                             received_on TEXT, status TEXT NOT NULL

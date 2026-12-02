@@ -474,8 +474,9 @@ async function showCustomerCard(order) {
         return;
     }
     const terms = document.createElement('div');
-    table(terms, ['支払いまでの日数', '税区分'], customer.terms.map(term =>
-        [term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
+    table(terms, ['請求締め日', '支払いまでの日数', '税区分'], customer.terms.map(term =>
+        [term.billing_closing_day?.trim() || '未登録',
+            term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
     target.append(terms);
 }
 
