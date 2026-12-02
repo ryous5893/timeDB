@@ -284,6 +284,17 @@ function showInvoices(invoices) {
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
 }
 
+function showReturns(returns) {
+    const target = el('returns');
+    if (!returns.length) {
+        target.textContent = '返品履歴はありません';
+        return;
+    }
+    table(target, ['返品番号', '作業指示', '出荷日', '納品先', '追跡番号', '明細', '返品数', '返品理由'],
+        returns.map(record => [record.id, record.job_number, record.shipped_on, record.site,
+            record.tracking, record.label, record.quantity, record.reason]));
+}
+
 async function showDestinationSplits(detailPath, order, items) {
     const form = el('destination-split');
     const button = form.querySelector('button');
@@ -356,8 +367,16 @@ async function refresh() {
 async function openLinkedJob(rows) {
     const id = new URLSearchParams(location.search).get('job');
     if (id === null) return;
-    const job = rows?.find(row => String(row.id) === id);
-    if (!job) throw new Error('指定された作業指示が見つかりません');
+    const matchesId = row => String(row.id) === id;
+    let job = rows?.find(matchesId);
+    if (!job) {
+        const jobs = await request(endpoint + '?cancelled=include');
+        job = jobs.find(matchesId);
+        if (!job) throw new Error('指定された作業指示が見つかりません');
+
+        el('include-cancelled-orders').checked = true;
+        await refresh();
+    }
     await show(job);
     el('detail').scrollIntoView();
 }
