@@ -193,6 +193,8 @@ async function show(row) {
         await showInvoiceLines(detailPath, row);
         if (current?.id !== row.id) return;
         await showTasks(detailPath, row);
+        if (current?.id !== row.id) return;
+        await showCustomerCard(row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -251,6 +253,24 @@ async function showTasks(detailPath, order) {
     }
     table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
         [task.title, task.staff, task.due_on]));
+}
+
+async function showCustomerCard(order) {
+    const target = el('customer-card');
+    target.replaceChildren();
+    const customer = await request('/api/sales/customers/' + order.customer_id + '/terms');
+    if (current?.id !== order.id) return;
+    const name = document.createElement('p');
+    name.textContent = customer.name + '（' + customer.code + '）';
+    target.append(name);
+    if (!customer.terms.length) {
+        target.append('請求の取り決めは登録されていません');
+        return;
+    }
+    const terms = document.createElement('div');
+    table(terms, ['支払いまでの日数', '税区分'], customer.terms.map(term =>
+        [term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
+    target.append(terms);
 }
 
 function showInvoices(invoices) {
@@ -463,6 +483,11 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        const customerCardHeading = document.createElement('h3');
+        customerCardHeading.textContent = '顧客カード';
+        const customerCard = document.createElement('div');
+        customerCard.id = 'customer-card';
+        el('lines').before(customerCardHeading, customerCard);
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
