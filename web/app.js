@@ -177,6 +177,15 @@ async function refreshDraftQuotes() {
             } else {
                 el('quote-lines').textContent = '明細はありません';
             }
+            const extend = el('extend-quote');
+            extend.reset();
+            extend.elements.expires_on.min = quote.expires_on ?? '';
+            extend.onsubmit = run(async () => {
+                const {expires_on} = Object.fromEntries(new FormData(extend));
+                const result = await request('/api/sales/quotes/' + quote.id + '/extend', {expires_on});
+                await refreshDraftQuotes();
+                el('message').textContent = result.number + ' の有効期限を ' + result.expires_on + ' に延長しました';
+            });
             el('quote-detail').hidden = false;
         };
         return [quote.number, quote.title, quote.customer, quote.expires_on, yen(quote.total), button];
