@@ -254,6 +254,8 @@ class Handler(SimpleHTTPRequestHandler):
                                      FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
                                      WHERE f.line_id IN ({lines})
                                      ORDER BY f.line_id,f.submitted_at DESC,f.id DESC""", (int(match[2]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/status-history', self.path):
+            return self.order_status_history(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
@@ -717,6 +719,10 @@ class Handler(SimpleHTTPRequestHandler):
         reservation = self.query(db, """INSERT INTO material_allocations(job_id,lot_id,quantity)
                                         VALUES(?,?,?)""", (job, lot, quantity)).lastrowid
         return {'id': reservation}
+
+    def order_status_history(self, db, order):
+        return self.rows(db, """SELECT state,created_at FROM order_events WHERE order_id=?
+                                ORDER BY created_at,id""", (order,))
 
     def step_runs(self, db, job):
         steps = self.rows(db, """SELECT s.id,s.sequence,p.name AS process FROM process_steps s

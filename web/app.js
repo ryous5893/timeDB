@@ -299,6 +299,8 @@ async function show(row) {
         if (current !== row) return;
         await showArtworkReviews(detailPath, row);
         if (current?.id !== row.id) return;
+        if (current !== row) return;
+        await showOrderStatusHistory(detailPath, row);
         showInvoices(related);
         await showInvoiceLines(detailPath, row);
         if (current !== row) return;
@@ -581,6 +583,19 @@ async function refresh() {
 }
 
 // Opens the job given as ?job=<id>, e.g. when coming from a sales order line.
+async function showOrderStatusHistory(detailPath, row) {
+    const target = el('order-status-history');
+    target.replaceChildren();
+    const history = await request(detailPath + '/status-history');
+    if (current !== row) return;
+    if (!history.length) {
+        target.textContent = '受注状態の履歴はありません';
+        return;
+    }
+    table(target, ['日時（UTC）', '状態'], history.map(event =>
+        [event.created_at, states[event.state] ?? event.state]));
+}
+
 async function openLinkedJob(rows) {
     const id = new URLSearchParams(location.search).get('job');
     if (id === null) return;
@@ -817,6 +832,10 @@ run(async () => {
         const invoiceLines = document.createElement('div');
         invoiceLines.id = 'invoice-lines';
         el('confirm').after(invoiceHeading, invoices, invoiceLineHeading, invoiceLines);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>受注の状態履歴</h3>
+            <div id="order-status-history"></div>
+        `);
         const taskHeading = document.createElement('h3');
         taskHeading.textContent = '残っている確認タスク';
         const tasks = document.createElement('div');
