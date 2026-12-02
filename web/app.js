@@ -68,6 +68,11 @@ async function show(row) {
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
+        const select = el('customer-select').elements.customer;
+        if (select.value !== String(row.customer_id)) {
+            select.value = row.customer_id;
+            await showCustomer(row.customer_id);
+        }
     }
     else {
         const form = el('deliver');
@@ -77,6 +82,18 @@ async function show(row) {
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
         await showStepMachines(detailPath, row);
+    }
+}
+
+async function showCustomer(id) {
+    const customer = await request('/api/sales/customers/' + id);
+    if (el('customer-select').elements.customer.value !== String(customer.id)) return;
+    el('customer-info').textContent = '取引先コード: ' + customer.code + '　取引先名: ' + customer.name;
+    if (customer.contacts.length) {
+        table(el('customer-contacts'), ['担当者', 'メールアドレス', '役割'], customer.contacts.map(contact =>
+            [contact.name, contact.email, contact.role]));
+    } else {
+        el('customer-contacts').textContent = '連絡先は登録されていません';
     }
 }
 
@@ -184,6 +201,11 @@ run(async () => {
     if (sales) {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
+        options(el('customer-select'), 'customer', master.customers);
+        const customerSelect = el('customer-select').elements.customer;
+        customerSelect.onchange = run(() => showCustomer(customerSelect.value));
+        el('customer-select').onsubmit = event => event.preventDefault();
+        await showCustomer(customerSelect.value);
         const invoiceHeading = document.createElement('h3');
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');
