@@ -96,6 +96,8 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError('入力形式が不正です')
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
+            return self.update_payment_days(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
@@ -104,6 +106,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
 
+    @staticmethod
+    def parse_payment_days(value):
+        if isinstance(value, bool) or not (
+            isinstance(value, int) or
+            isinstance(value, str) and re.fullmatch(r'[0-9]+', value)
+        ):
+            raise ValueError('支払いまでの日数は0以上の整数を入力してください')
+        days = int(value)
+        if days > 9223372036854775807:
+            raise ValueError('支払いまでの日数が範囲外です')
+        return days
+
     def create_order(self, db, data):
         title = str(data.get('title', ''))
         if not title:
@@ -111,13 +125,15 @@ class Handler(SimpleHTTPRequestHandler):
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
         quantity = int(data.get('quantity', 0))
+        payment_days = self.parse_payment_days(data.get('payment_days', 0))
         site = self.query(db, 'SELECT id FROM sites WHERE customer_id=? ORDER BY id LIMIT 1', (customer,)).fetchone()
         if not site:
             raise ValueError('取引先の納品先がありません')
         number = 'ORD-' + uuid.uuid4().hex[:8].upper()
-        order = self.query(db, """INSERT INTO orders(number,customer_id,title,due_on,site_id)
-                                  VALUES(?,?,?,?,?)""",
-                           (number, customer, title, str(data.get('due_on', '')), site['id'])).lastrowid
+        order = self.query(db, """INSERT INTO orders(number,customer_id,title,due_on,site_id,payment_days)
+                                  VALUES(?,?,?,?,?,?)""",
+                           (number, customer, title, str(data.get('due_on', '')), site['id'],
+                            payment_days)).lastrowid
         line = self.query(db, """INSERT INTO order_lines(order_id,product_id,label,quantity)
                                  VALUES(?,?,?,?)""", (order, product, title, quantity)).lastrowid
         revision = self.query(db, 'INSERT INTO revisions(order_id,version,reason) VALUES(?,1,?)',
@@ -126,6 +142,14 @@ class Handler(SimpleHTTPRequestHandler):
                    (revision, line, quantity))
         self.query(db, 'INSERT INTO order_events(order_id,state) VALUES(?,?)', (order,'draft'))
         return {'id': order, 'number': number}
+
+    def update_payment_days(self, db, order_id, data):
+        payment_days = self.parse_payment_days(data.get('payment_days'))
+        updated = self.query(db, 'UPDATE orders SET payment_days=? WHERE id=?',
+                             (payment_days, order_id))
+        if not updated.rowcount:
+            raise LookupError('受注が見つかりません')
+        return {'id': order_id, 'payment_days': payment_days}
 
     def confirm_order(self, db, order_id):
         order = self.query(db, 'SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
@@ -171,6 +195,12 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            columns = {row[1] for row in db.execute('PRAGMA table_info(orders)')}
+            if 'payment_days' not in columns:
+                db.execute("""ALTER TABLE orders ADD COLUMN payment_days
+                              INTEGER NOT NULL DEFAULT 0 CHECK(payment_days >= 0)""")
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))

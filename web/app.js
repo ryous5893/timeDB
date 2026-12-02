@@ -47,8 +47,10 @@ async function show(row) {
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
-    if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    if (sales) {
+        el('confirm').disabled = row.status !== 'draft';
+        el('payment-days').elements.payment_days.value = row.payment_days ?? 0;
+    } else options(el('deliver'), 'line', items, 'label');
 }
 
 function run(action) {
@@ -74,11 +76,11 @@ async function refresh() {
     }
 }
 
-function bind(form, action) {
+function bind(form, action, successMessage = '登録しました') {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
         await action(data);
-        el('message').textContent = '登録しました';
+        el('message').textContent = successMessage;
         await refresh();
     });
 }
@@ -90,6 +92,7 @@ run(async () => {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
         bind(el('create'), data => request(endpoint, data));
+        bind(el('payment-days'), data => request(endpoint + '/' + current.id, data), '更新しました');
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();
