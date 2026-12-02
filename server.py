@@ -283,6 +283,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.create_order(db, data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
             return self.create_return(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-files', self.path):
+            return self.add_artwork_file(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/material-allocations', self.path):
@@ -300,6 +302,26 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
             return self.add_step_run(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    def add_artwork_file(self, db, order, data):
+        line = int(data.get('line', 0))
+        filename = data.get('filename')
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError('ファイル名を入力してください')
+        filename = filename.strip()
+        version_label = data.get('version_label')
+        if not isinstance(version_label, str) or not version_label.strip():
+            raise ValueError('版を入力してください')
+        version_label = version_label.strip()
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM order_lines WHERE order_id=? AND id=?', (order, line)).fetchone():
+            raise LookupError('この受注の明細が見つかりません')
+        if self.query(db, 'SELECT 1 FROM artwork_files WHERE line_id=? AND version_label=?',
+                      (line, version_label)).fetchone():
+            raise ValueError('この明細には同じ版が登録されています')
+        file_id = self.query(db, """INSERT INTO artwork_files(line_id,filename,version_label,submitted_at)
+                                     VALUES(?,?,?,CURRENT_TIMESTAMP)""", (line,filename,version_label)).lastrowid
+        return {'id': file_id}
 
     def extend_quote(self, db, quote_id, data):
         expires_on = data.get('expires_on')

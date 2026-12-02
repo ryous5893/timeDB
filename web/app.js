@@ -186,6 +186,8 @@ async function show(row) {
             ...(sales ? [jobLinks(item)] : [])]));
     if (sales) {
         el('order-due-on').textContent = row.due_on || '未設定';
+        if (current !== row) return;
+        await showArtworkFileForm(detailPath, row, items);
         el('confirm').disabled = row.status !== 'draft';
         await showDestinationSplits(detailPath, row, items);
         if (current?.id !== row.id) return;
@@ -285,6 +287,12 @@ async function showCustomerCard(order) {
     table(terms, ['支払いまでの日数', '税区分'], customer.terms.map(term =>
         [term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
     target.append(terms);
+}
+
+async function showArtworkFileForm(detailPath, row, items) {
+    const form = el('add-artwork-file');
+    options(form, 'line', items, 'label');
+    form.querySelector('button').disabled = !items.length;
 }
 
 function showInvoices(invoices) {
@@ -491,6 +499,15 @@ run(async () => {
     artworkVersions.id = 'artwork-versions';
     el('lines').after(artworkHeading, artworkVersions);
     if (sales) {
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>入稿ファイルの登録</h3>
+            <form id="add-artwork-file"><label>受注明細<select name="line" required></select></label><label>ファイル名<input name="filename" type="text" required></label><label>版<input name="version_label" type="text" required></label><button>登録</button></form>
+        `);
+        const addArtworkFile = el('add-artwork-file');
+        bind(addArtworkFile, async data => {
+            await request(endpoint + '/' + current.id + '/artwork-files', data);
+            addArtworkFile.reset();
+        });
         options(el('create'), 'customer', master.customers);
         const create = el('create');
         options(create, 'product', master.products);
