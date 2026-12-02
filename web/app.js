@@ -70,6 +70,12 @@ async function refresh() {
         button.onclick = run(() => show(row));
         return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
     }));
+    if (!sales) {
+        const rework = await request('/api/production/rework');
+        table(el('rework-list'), ['開始時刻','案件番号','件名','工程','担当者','不良内容','対応','不良数'],
+            rework.map(row => [row.started_on, row.number, row.title, row.process, row.staff,
+                row.finding, row.resolution, row.rejected]));
+    }
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
