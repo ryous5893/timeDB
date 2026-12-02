@@ -139,6 +139,19 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showJobOwnerHistory(detailPath, row) {
+    const target = el('job-owner-history');
+    target.replaceChildren();
+    const history = await request(detailPath + '/owner-history');
+    if (current !== row) return;
+    if (!history.length) {
+        target.textContent = '記録された担当者の変更はありません';
+        return;
+    }
+    table(target, ['日時（UTC）', '変更前', '変更後'], history.map(event =>
+        [event.changed_at, event.previous_owner ?? '未割当', event.next_owner ?? '未割当']));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -206,6 +219,7 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        if (current === row) await showJobOwnerHistory(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
 }
@@ -487,6 +501,10 @@ run(async () => {
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>担当者の変更履歴</h3>
+            <div id="job-owner-history"></div>
+        `);
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));

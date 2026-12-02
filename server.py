@@ -201,7 +201,17 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/owner-history', self.path):
+            return self.job_owner_history(db, int(match[1]))
         raise LookupError('APIが見つかりません')
+
+    def job_owner_history(self, db, job):
+        return self.rows(db, """
+            SELECT c.changed_at,former.name AS previous_owner,current.name AS next_owner
+            FROM job_owner_changes c LEFT JOIN staff former ON former.id=c.old_owner_id
+            LEFT JOIN staff current ON current.id=c.new_owner_id
+            WHERE c.job_id=? ORDER BY c.changed_at,c.id
+        """, (job,))
 
     def machine_steps(self, db, params):
         machine = params.get('machine', [''])[-1]
@@ -578,6 +588,21 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("""CREATE TABLE IF NOT EXISTS job_owner_changes (
+                            id INTEGER PRIMARY KEY,
+                            job_id INTEGER NOT NULL REFERENCES jobs,
+                            old_owner_id INTEGER REFERENCES staff, new_owner_id INTEGER REFERENCES staff,
+                            changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                          )""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS record_job_owner_change
+                            AFTER UPDATE OF owner_id ON jobs
+                            WHEN NEW.owner_id IS NOT OLD.owner_id BEGIN
+                              INSERT INTO job_owner_changes(job_id,old_owner_id,new_owner_id)
+                              VALUES(NEW.id,OLD.owner_id,NEW.owner_id);
+                            END""")
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))
