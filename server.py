@@ -124,6 +124,12 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY j.id""", (overdue_only,))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
+            return self.rows(db, """SELECT jl.line_id,j.id AS job_id,j.number
+                                    FROM job_lines jl
+                                    JOIN order_lines l ON l.id=jl.line_id
+                                    JOIN jobs j ON j.id=jl.job_id
+                                    WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
             return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
                                     FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id

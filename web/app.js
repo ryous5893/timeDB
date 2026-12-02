@@ -73,15 +73,30 @@ async function showMachineSteps() {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related] = await Promise.all([
+    const [items, related, lineJobs] = await Promise.all([
         request(detailPath),
-        request(detailPath + (sales ? '/invoices' : '/sites'))
+        request(detailPath + (sales ? '/invoices' : '/sites')),
+        sales ? request(detailPath + '/line-jobs') : []
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
-    table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
-        [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
+    const jobLinks = item => {
+        const jobs = lineJobs.filter(job => job.line_id === item.id);
+        if (!jobs.length) return '未作成';
+        const cell = document.createElement('span');
+        jobs.forEach((job, index) => {
+            if (index) cell.append('、');
+            const link = document.createElement('a');
+            link.href = '/production/?job=' + job.job_id;
+            link.textContent = job.number;
+            cell.append(link);
+        });
+        return cell;
+    };
+    table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済', '残数', ...(sales ? ['作業指示'] : [])],
+        items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
+            ...(sales ? [jobLinks(item)] : [])]));
     if (sales) {
         el('order-due-on').textContent = row.due_on || '未設定';
         el('confirm').disabled = row.status !== 'draft';
@@ -156,6 +171,17 @@ async function refresh() {
             el('detail').hidden = true;
         }
     }
+    return rows;
+}
+
+// Opens the job given as ?job=<id>, e.g. when coming from a sales order line.
+async function openLinkedJob(rows) {
+    const id = new URLSearchParams(location.search).get('job');
+    if (id === null) return;
+    const job = rows?.find(row => String(row.id) === id);
+    if (!job) throw new Error('指定された作業指示が見つかりません');
+    await show(job);
+    el('detail').scrollIntoView();
 }
 
 async function refreshDraftQuotes() {
@@ -285,6 +311,7 @@ run(async () => {
         machineFilter.onsubmit = run(showMachineSteps);
         if (master.machines.length) await showMachineSteps();
     }
-    await refresh();
+    const rows = await refresh();
     if (sales) await refreshDraftQuotes();
+    else await openLinkedJob(rows);
 })();
