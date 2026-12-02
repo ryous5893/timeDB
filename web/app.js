@@ -120,6 +120,22 @@ async function refresh() {
     }
 }
 
+let urgentNoteSearch = 0;
+async function searchUrgentNotes() {
+    const {q} = Object.fromEntries(new FormData(el('urgent-note-search')));
+    const target = el('urgent-note-list');
+    const searchId = ++urgentNoteSearch;
+    target.replaceChildren();
+    const notes = await request('/api/sales/urgent-notes?' + new URLSearchParams({q}));
+    if (searchId !== urgentNoteSearch) return;
+    if (!notes.length) {
+        target.textContent = '該当する記録はありません';
+        return;
+    }
+    table(target, ['受注番号', '件名', '取引先', '記録日', '記録者', '内容'], notes.map(note =>
+        [note.number, note.title, note.customer, note.recorded_on, note.author, note.body]));
+}
+
 async function refreshDraftQuotes() {
     const quotes = await request('/api/sales/draft-quotes');
     const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
@@ -190,6 +206,7 @@ run(async () => {
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
         bind(el('create'), data => request(endpoint, data));
+        el('urgent-note-search').onsubmit = run(searchUrgentNotes);
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
             await refresh();

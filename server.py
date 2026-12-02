@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -101,6 +102,22 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        url = urlsplit(self.path)
+        if url.path == '/api/sales/urgent-notes':
+            keyword = parse_qs(url.query).get('q', [''])[-1].strip()
+            if not keyword:
+                raise ValueError('検索する語句を入力してください')
+            # Only notes of orders tagged 至急 whose body contains the keyword.
+            return self.rows(db, """SELECT o.id AS order_id,o.number,o.title,c.name AS customer,
+                                           n.recorded_on,s.name AS author,n.body
+                                    FROM order_notes n
+                                    JOIN orders o ON o.id=n.order_id
+                                    LEFT JOIN customers c ON c.id=o.customer_id
+                                    LEFT JOIN staff s ON s.id=n.staff_id
+                                    WHERE instr(n.body, ?) > 0
+                                      AND EXISTS (SELECT 1 FROM order_tags t WHERE t.order_id=o.id
+                                                    AND TRIM(t.label,char(9,10,11,12,13,32,12288))='至急')
+                                    ORDER BY n.recorded_on IS NULL,n.recorded_on,n.id""", (keyword,))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
         if self.path == '/api/sales/orders':
