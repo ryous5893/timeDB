@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import date
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -143,7 +144,11 @@ class Handler(SimpleHTTPRequestHandler):
             filters = parse_qs(url.query)
             overdue_only = 'overdue' in filters.get('outsourcing', [])
             include_cancelled = 'include' in filters.get('cancelled', [])
-            return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
+            return self.rows(db, """SELECT j.*,s.name AS owner,
+                                           EXISTS (SELECT 1 FROM job_due_changes c
+                                                   WHERE c.job_id=j.id AND c.acknowledged_at IS NULL
+                                                     AND c.superseded_at IS NULL) AS due_change_pending
+                                    FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id
                                     WHERE (? OR j.status IS NOT 'queued' OR NOT (
                                         EXISTS (SELECT 1 FROM job_lines WHERE job_id=j.id)
@@ -201,6 +206,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/due-changes', self.path):
+            return self.due_changes(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,6 +261,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/due-change', self.path):
+            return self.request_due_change(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/due-changes/acknowledge', self.path):
+            return self.acknowledge_due_change(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -437,6 +448,73 @@ class Handler(SimpleHTTPRequestHandler):
                                         VALUES(?,?,?)""", (job, lot, quantity)).lastrowid
         return {'id': reservation}
 
+    def request_due_change(self, db, order, data):
+        due_on = data.get('due_on')
+        if not isinstance(due_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', due_on):
+            raise ValueError('変更後の納期を入力してください')
+        try:
+            date.fromisoformat(due_on)
+        except ValueError:
+            raise ValueError('変更後の納期を入力してください') from None
+        db.execute('BEGIN IMMEDIATE')
+        original = self.query(db, 'SELECT due_on,status FROM orders WHERE id=?', (order,)).fetchone()
+        if not original:
+            raise LookupError('受注が見つかりません')
+        if original['status'] != 'confirmed':
+            raise ValueError('確定済みの受注を選択してください')
+        if original['due_on'] == due_on:
+            raise ValueError('変更前と異なる納期を入力してください')
+        jobs = self.rows(db, """
+            SELECT DISTINCT j.id FROM jobs j JOIN job_lines jl ON jl.job_id=j.id
+            JOIN order_lines l ON l.id=jl.line_id WHERE l.order_id=? AND j.status='in_progress'
+        """, (order,))
+        if not jobs:
+            raise ValueError('着手済みの作業がある受注を選択してください')
+        self.query(db, 'UPDATE orders SET due_on=? WHERE id=?', (due_on,order))
+        for job in jobs:
+            pending = self.query(db, """
+                SELECT id,previous_due_on FROM job_due_changes
+                WHERE job_id=? AND order_id=? AND acknowledged_at IS NULL AND superseded_at IS NULL
+            """, (job['id'],order)).fetchone()
+            previous = original['due_on']
+            if pending:
+                previous = pending['previous_due_on']
+                self.query(db, 'UPDATE job_due_changes SET superseded_at=CURRENT_TIMESTAMP WHERE id=?',
+                           (pending['id'],))
+            self.query(db, """
+                INSERT INTO job_due_changes(job_id,order_id,previous_due_on,requested_due_on) VALUES(?,?,?,?)
+            """, (job['id'],order,previous,due_on))
+        return {'id': order, 'job_count': len(jobs)}
+
+    def due_changes(self, db, job):
+        return self.rows(db, """
+            SELECT c.id,o.number,c.previous_due_on,c.requested_due_on,c.requested_at
+            FROM job_due_changes c JOIN orders o ON o.id=c.order_id
+            WHERE c.job_id=? AND c.acknowledged_at IS NULL AND c.superseded_at IS NULL ORDER BY c.id
+        """, (job,))
+
+    def acknowledge_due_change(self, db, job, data):
+        change = int(data.get('change', 0))
+        db.execute('BEGIN IMMEDIATE')
+        saved = self.query(db, """
+            UPDATE job_due_changes SET acknowledged_at=CURRENT_TIMESTAMP
+            WHERE id=? AND job_id=? AND acknowledged_at IS NULL AND superseded_at IS NULL
+        """, (change,job))
+        if not saved.rowcount:
+            raise ValueError('確認待ちの納期変更が見つかりません')
+        self.query(db, """
+            UPDATE jobs SET due_on=(
+                SELECT MIN(NULLIF(CASE WHEN pending.id IS NULL THEN o.due_on
+                                      ELSE pending.previous_due_on END,''))
+                FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+                JOIN orders o ON o.id=l.order_id
+                LEFT JOIN job_due_changes pending ON pending.job_id=jl.job_id AND pending.order_id=o.id
+                    AND pending.acknowledged_at IS NULL AND pending.superseded_at IS NULL
+                WHERE jl.job_id=jobs.id AND o.status='confirmed'
+            ) WHERE id=?
+        """, (job,))
+        return {'id': change}
+
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
         # Serialize the artwork review check with the status change.
@@ -578,6 +656,18 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("""CREATE TABLE IF NOT EXISTS job_due_changes (
+                            id INTEGER PRIMARY KEY,
+                            job_id INTEGER NOT NULL REFERENCES jobs,
+                            order_id INTEGER NOT NULL REFERENCES orders,
+                            previous_due_on TEXT,
+                            requested_due_on TEXT NOT NULL,
+                            requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            acknowledged_at TEXT, superseded_at TEXT
+                          )""")
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))

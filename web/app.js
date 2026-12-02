@@ -139,6 +139,37 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showDueChangeForm(detailPath, row) {
+    el('due-change-form').hidden = row.status !== 'confirmed';
+    el('request-due-change').elements.due_on.value = row.due_on ?? '';
+}
+
+async function showDueChanges(detailPath, row) {
+    const target = el('job-due-changes');
+    target.replaceChildren();
+    const changes = await request(detailPath + '/due-changes');
+    if (current !== row) return;
+    if (!changes.length) {
+        target.textContent = '確認待ちの納期変更はありません';
+        return;
+    }
+    table(target, ['受注番号', '変更前', '変更後', '操作'], changes.map(change => {
+        const button = document.createElement('button');
+        button.textContent = '確認済みにする';
+        button.onclick = run(async () => {
+            button.disabled = true;
+            try {
+                await request(detailPath + '/due-changes/acknowledge', {change: change.id});
+                await refresh();
+            } catch (error) {
+                button.disabled = false;
+                throw error;
+            }
+        });
+        return [change.number, change.previous_due_on, change.requested_due_on, button];
+    }));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +203,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showDueChangeForm(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -206,6 +238,7 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        if (current === row) await showDueChanges(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
 }
@@ -289,7 +322,9 @@ async function refresh() {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
-        return [row.number, row.title, sales ? row.customer : row.owner, states[row.status], row.due_on, button];
+        const status = states[row.status] ?? row.status;
+        return [row.number, row.title, sales ? row.customer : row.owner,
+            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on, button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
@@ -429,6 +464,15 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>着手後の納期変更</h3>
+            <div id="due-change-form">            <form id="request-due-change"><label>変更後の納期<input name="due_on" type="date" required></label><button>制作へ連絡</button></form></div>
+        `);
+        const form = el('request-due-change');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/due-change', data);
+            form.reset();
+        });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
@@ -487,6 +531,10 @@ run(async () => {
         el('overdue-outsourcing').onchange = run(refresh);
         el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>納期変更の確認待ち</h3>
+            <div id="job-due-changes"></div>
+        `);
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
             ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
