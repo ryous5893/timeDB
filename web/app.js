@@ -44,8 +44,8 @@ async function showStepMachines(detailPath, job) {
     const steps = await request(detailPath + '/step-machines');
     if (current?.id !== job.id) return;
     if (steps.length) {
-        table(target, ['工程', '設備名'], steps.map(step =>
-            [step.process, step.machine ?? '未割当']));
+        table(target, ['作業順', '工程', '設備名'], steps.map(step =>
+            [step.sequence ?? '未設定', step.process, step.machine ?? '未割当']));
     } else {
         target.textContent = '工程はありません';
     }
@@ -53,6 +53,23 @@ async function showStepMachines(detailPath, job) {
 }
 
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
+
+let machineStepsRequest = 0;
+async function showMachineSteps() {
+    const {machine, on} = Object.fromEntries(new FormData(el('machine-filter')));
+    const target = el('machine-step-list');
+    const requestId = ++machineStepsRequest;
+    target.replaceChildren();
+    const steps = await request('/api/production/machine-steps?' + new URLSearchParams({machine, on}));
+    if (requestId !== machineStepsRequest) return;
+    if (!steps.length) {
+        target.textContent = 'この設備・日付の工程はありません';
+        return;
+    }
+    table(target, ['作業指示', '件名', '納期', '順序', '工程', '状態'], steps.map(step =>
+        [step.number, step.title, step.due_on, step.sequence, step.process ?? '工程名なし',
+         states[step.state] ?? step.state]));
+}
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
@@ -67,6 +84,7 @@ async function show(row) {
     table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) {
+        el('order-due-on').textContent = row.due_on || '未設定';
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
         const target = el('order-notes');
@@ -76,6 +94,7 @@ async function show(row) {
         } else {
             target.textContent = 'メモはありません';
         }
+        await showTasks(detailPath, row);
     }
     else {
         const form = el('deliver');
@@ -86,6 +105,19 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+async function showTasks(detailPath, order) {
+    const target = el('tasks');
+    target.replaceChildren();
+    const tasks = await request(detailPath + '/tasks');
+    if (current?.id !== order.id) return;
+    if (!tasks.length) {
+        target.textContent = '残っている確認タスクはありません';
+        return;
+    }
+    table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
+        [task.title, task.staff, task.due_on]));
 }
 
 function showInvoices(invoices) {
@@ -112,6 +144,12 @@ async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
     if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
+    if (!sales && el('job-sort').value === 'due') {
+        rows.sort((left, right) => {
+            if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
+            return left.due_on.localeCompare(right.due_on);
+        });
+    }
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -162,6 +200,26 @@ function bind(form, action) {
     });
 }
 
+function bindOrderQuantity(input) {
+    const target = el('quantity-error');
+    const message = '数量は1以上の整数で入力してください';
+
+    input.addEventListener('input', () => {
+        const value = input.value;
+        const invalid = value && (!/^\d+$/.test(value) || BigInt(value) > 9223372036854775807n);
+        input.setCustomValidity(invalid ? message : '');
+        input.removeAttribute('aria-invalid');
+        target.textContent = '';
+    });
+    input.addEventListener('invalid', event => {
+        event.preventDefault();
+        input.setAttribute('aria-invalid', 'true');
+        target.textContent = input.validity.valueMissing && !input.validity.badInput
+            ? '数量を入力してください' : message;
+        input.focus();
+    });
+}
+
 function bindDelivery(form) {
     const submit = form.querySelector('button');
     let attempt;
@@ -202,6 +260,12 @@ run(async () => {
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
+        const taskHeading = document.createElement('h3');
+        taskHeading.textContent = '残っている確認タスク';
+        const tasks = document.createElement('div');
+        tasks.id = 'tasks';
+        el('lines').after(taskHeading, tasks);
+        bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
@@ -209,7 +273,7 @@ run(async () => {
         });
     } else {
         const machineHeading = document.createElement('h3');
-        machineHeading.textContent = '工程の設備';
+        machineHeading.textContent = '工程の作業順と設備';
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
@@ -217,6 +281,13 @@ run(async () => {
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        el('job-sort').onchange = run(refresh);
+        const machineFilter = el('machine-filter');
+        options(machineFilter, 'machine', master.machines.map(machine =>
+            ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
+        machineFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        machineFilter.onsubmit = run(showMachineSteps);
+        if (master.machines.length) await showMachineSteps();
     }
     await refresh();
     if (sales) await refreshDraftQuotes();
