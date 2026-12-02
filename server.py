@@ -195,6 +195,14 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)', self.path):
+            customer = self.query(db, 'SELECT id,name,code FROM customers WHERE id=?',
+                                  (int(match[1]),)).fetchone()
+            if not customer:
+                raise LookupError('取引先が見つかりません')
+            contacts = self.rows(db, """SELECT name,email,role FROM customer_contacts
+                                        WHERE customer_id=? ORDER BY id""", (customer['id'],))
+            return dict(customer) | {'contacts': contacts}
         if url.path == '/api/sales/urgent-notes':
             keyword = parse_qs(url.query).get('q', [''])[-1].strip()
             if not keyword:

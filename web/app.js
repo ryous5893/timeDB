@@ -348,6 +348,11 @@ async function show(row) {
         if (current !== row) return;
         await showOrderStatusHistory(detailPath, row);
         showInvoices(related);
+        const select = el('customer-select').elements.customer;
+        if (select.value !== String(row.customer_id)) {
+            select.value = row.customer_id;
+            await showCustomer(row.customer_id);
+        }
         await showInvoiceLines(detailPath, row);
         if (current !== row) return;
         await showOrderPayments(detailPath, row);
@@ -457,6 +462,18 @@ async function showOrderNoteEntry(detailPath, row) {
     if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
     form.querySelector('button').disabled = !staff.length;
     table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
+}
+
+async function showCustomer(id) {
+    const customer = await request('/api/sales/customers/' + id);
+    if (el('customer-select').elements.customer.value !== String(customer.id)) return;
+    el('customer-info').textContent = '取引先コード: ' + customer.code + '　取引先名: ' + customer.name;
+    if (customer.contacts.length) {
+        table(el('customer-contacts'), ['担当者', 'メールアドレス', '役割'], customer.contacts.map(contact =>
+            [contact.name, contact.email, contact.role]));
+    } else {
+        el('customer-contacts').textContent = '連絡先は登録されていません';
+    }
 }
 
 function showSitePlans(plans) {
@@ -898,6 +915,11 @@ run(async () => {
             create.elements.product.add(new Option('取り扱い中の商品がありません', ''));
             create.querySelector('button').disabled = true;
         }
+        options(el('customer-select'), 'customer', master.customers);
+        const customerSelect = el('customer-select').elements.customer;
+        customerSelect.onchange = run(() => showCustomer(customerSelect.value));
+        el('customer-select').onsubmit = event => event.preventDefault();
+        await showCustomer(customerSelect.value);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>着手後の納期変更</h3>
             <div id="due-change-form">            <form id="request-due-change"><label>変更後の納期<input name="due_on" type="date" required></label><button>制作へ連絡</button></form></div>
