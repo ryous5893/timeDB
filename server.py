@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -81,18 +83,22 @@ class Handler(SimpleHTTPRequestHandler):
 
     def read(self, db):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
-            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+            return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        url = urlsplit(self.path)
+        if url.path == '/api/production/machine-steps':
+            return self.machine_steps(db, parse_qs(url.query))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
                 'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
+                'machines': self.rows(db, 'SELECT id,name,location FROM machines ORDER BY id'),
             }
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
@@ -124,6 +130,11 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN order_lines l ON l.id=jl.line_id
                                     JOIN jobs j ON j.id=jl.job_id
                                     WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
+            return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
+                                    FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
+                                    WHERE t.order_id=? AND (t.closed_on IS NULL OR t.closed_on='')
+                                    ORDER BY t.due_on IS NULL,t.due_on,t.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
             return self.rows(db, """
                 WITH totals AS (
@@ -138,6 +149,30 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
+
+    def machine_steps(self, db, params):
+        machine = params.get('machine', [''])[-1]
+        day = params.get('on', [''])[-1]
+        if not (machine.isascii() and machine.isdigit()):
+            raise ValueError('設備を指定してください')
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                raise ValueError
+            date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+        except ValueError:
+            raise ValueError('日付を指定してください') from None
+        if not self.query(db, 'SELECT 1 FROM machines WHERE id=?', (int(machine),)).fetchone():
+            raise LookupError('設備が見つかりません')
+        # process_steps has no scheduled date of its own, so the day is matched
+        # against the due date of the job the step belongs to.
+        return self.rows(db, """SELECT j.id AS job_id,j.number,j.title,j.due_on,
+                                       s.sequence,t.name AS process,s.state
+                                FROM process_steps s
+                                JOIN jobs j ON j.id=s.job_id
+                                LEFT JOIN process_types t ON t.id=s.process_id
+                                WHERE s.machine_id=? AND j.due_on=?
+                                ORDER BY j.number,s.sequence IS NULL,s.sequence,s.id""",
+                         (int(machine), day))
 
     def write(self, db):
         size = int(self.headers.get('Content-Length', '0'))
