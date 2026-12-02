@@ -203,6 +203,8 @@ run(async () => {
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
+        options(el('shift'), 'staff', master.staff);
+        bind(el('shift'), data => request('/api/production/shifts', data));
         el('overdue-outsourcing').onchange = run(refresh);
     }
     await refresh();
