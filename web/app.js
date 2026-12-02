@@ -68,6 +68,7 @@ async function show(row) {
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
+        await showTasks(detailPath, row);
     }
     else {
         const form = el('deliver');
@@ -78,6 +79,19 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+async function showTasks(detailPath, order) {
+    const target = el('tasks');
+    target.replaceChildren();
+    const tasks = await request(detailPath + '/tasks');
+    if (current?.id !== order.id) return;
+    if (!tasks.length) {
+        target.textContent = '残っている確認タスクはありません';
+        return;
+    }
+    table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
+        [task.title, task.staff, task.due_on]));
 }
 
 function showInvoices(invoices) {
@@ -189,6 +203,11 @@ run(async () => {
         const invoices = document.createElement('div');
         invoices.id = 'invoices';
         el('confirm').after(invoiceHeading, invoices);
+        const taskHeading = document.createElement('h3');
+        taskHeading.textContent = '残っている確認タスク';
+        const tasks = document.createElement('div');
+        tasks.id = 'tasks';
+        el('lines').after(taskHeading, tasks);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});
