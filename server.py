@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime
 from datetime import date
 from functools import partial
 from http import HTTPStatus
@@ -180,6 +181,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
                                     WHERE t.order_id=? AND (t.closed_on IS NULL OR t.closed_on='')
                                     ORDER BY t.due_on IS NULL,t.due_on,t.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-reviews', self.path):
+            return self.artwork_reviews(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
             return self.rows(db, """
                 WITH totals AS (
@@ -191,6 +194,13 @@ class Handler(SimpleHTTPRequestHandler):
                 SELECT *, billed-paid AS outstanding
                 FROM totals ORDER BY issued_on, number
             """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoice-lines', self.path):
+            return self.rows(db, """SELECT i.number,l.label,il.quantity,il.amount
+                                    FROM invoice_lines il
+                                    JOIN invoices i ON i.id=il.invoice_id
+                                    LEFT JOIN order_lines l ON l.id=il.line_id
+                                    WHERE i.order_id=?
+                                    ORDER BY i.issued_on,i.number,il.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
@@ -201,8 +211,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
-        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-reviews', self.path):
-            return self.artwork_reviews(db, int(match[1]))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
+            return self.step_runs(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -254,10 +264,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.deliver(db, data)
         if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
             return self.void_shipment(db, int(match[1]))
-        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
-            return self.extend_quote(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-reviews', self.path):
             return self.add_artwork_review(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
+            return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
+            return self.add_step_run(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -481,33 +493,87 @@ class Handler(SimpleHTTPRequestHandler):
                                         VALUES(?,?,?)""", (job, lot, quantity)).lastrowid
         return {'id': reservation}
 
-    def assign(self, db, job, data):
-        owner = int(data.get('owner', 0))
-        # Serialize the artwork review check with the status change.
+    def step_runs(self, db, job):
+        steps = self.rows(db, """SELECT s.id,s.sequence,p.name AS process FROM process_steps s
+                                 LEFT JOIN process_types p ON p.id=s.process_id
+                                 WHERE s.job_id=? ORDER BY s.sequence IS NULL,s.sequence,s.id""", (job,))
+        runs = self.rows(db, """SELECT r.*,p.name AS process,t.name AS staff FROM step_runs r
+                                JOIN process_steps s ON s.id=r.step_id
+                                LEFT JOIN process_types p ON p.id=s.process_id
+                                LEFT JOIN staff t ON t.id=r.staff_id WHERE s.job_id=? ORDER BY r.id""", (job,))
+        return {'steps': steps, 'runs': runs}
+
+    def add_step_run(self, db, job, data):
+        step = int(data.get('step', 0))
+        staff = int(data.get('staff', 0))
+        good_count = data.get('good_count')
+        if type(good_count) is not int and not (isinstance(good_count, str) and re.fullmatch(r'[0-9]+', good_count)):
+            raise ValueError('良品数は0以上の整数で入力してください')
+        good_count = int(good_count)
+        if not 0 <= good_count <= 2**63-1:
+            raise ValueError('良品数は0以上の整数で入力してください')
+        moments = []
+        for field in ('started_on', 'ended_on'):
+            value = data.get(field)
+            if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', value):
+                raise ValueError('開始日時と終了日時を入力してください')
+            try:
+                moments.append(datetime.fromisoformat(value))
+            except ValueError:
+                raise ValueError('開始日時と終了日時を確認してください') from None
+        start, end = moments
+        if end < start:
+            raise ValueError('終了日時は開始日時以降を指定してください')
         db.execute('BEGIN IMMEDIATE')
-        # A line is unreviewed when its latest artwork file has no review yet.
-        unreviewed = self.query(db, """
-            SELECT l.label,f.filename
-            FROM job_lines jl
-            JOIN order_lines l ON l.id=jl.line_id
-            JOIN artwork_files f ON f.id=(SELECT id FROM artwork_files WHERE line_id=jl.line_id
-                                          ORDER BY submitted_at DESC,id DESC LIMIT 1)
-            WHERE jl.job_id=? AND NOT EXISTS (SELECT 1 FROM artwork_reviews r WHERE r.file_id=f.id)
-            ORDER BY l.id LIMIT 1
-        """, (job,)).fetchone()
-        if unreviewed:
-            raise ValueError(f'明細「{unreviewed["label"]}」の最新の入稿データ（{unreviewed["filename"]}）が'
-                             '未審査のため、制作に着手できません。審査を登録してから担当を割り当ててください')
-        updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
-                                    WHERE id=? AND EXISTS (
-                                        SELECT 1 FROM staff
-                                        WHERE id=? AND department='production' AND active=1
-                                    )""", (owner, job, owner))
-        if not updated.rowcount:
-            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
-                raise LookupError('作業指示が見つかりません')
+        if not self.query(db, 'SELECT 1 FROM process_steps WHERE id=? AND job_id=?', (step,job)).fetchone():
+            raise LookupError('この作業の工程が見つかりません')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production' AND active=1",
+                          (staff,)).fetchone():
+            raise ValueError('在籍中の担当者を選択してください')
+        run = self.query(db, """INSERT INTO step_runs(step_id,staff_id,started_on,ended_on,good_count)
+                                 VALUES(?,?,?,?,?)""", (step,staff,start.isoformat(timespec='minutes'),
+                                                        end.isoformat(timespec='minutes'),good_count)).lastrowid
+        return {'id': run}
+
+    def assign(self, db, job, data):
+        legacy = 'status' not in data
+        status = data.get('status', 'in_progress')
+        if status not in ('queued', 'in_progress', 'done'):
+            raise ValueError('作業状態を選択してください')
+        owner = data.get('owner')
+        if not legacy and owner in (None, ''):
+            owner = None
+        elif type(owner) is int or (isinstance(owner, str) and re.fullmatch(r'[0-9]+', owner)):
+            owner = int(owner)
+            if not 1 <= owner <= 2**63-1:
+                raise ValueError('在籍中の制作担当者を選択してください')
+        else:
             raise ValueError('在籍中の制作担当者を選択してください')
-        self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
+        db.execute('BEGIN IMMEDIATE')
+        current = self.query(db, 'SELECT owner_id,status FROM jobs WHERE id=?', (job,)).fetchone()
+        if not current:
+            raise LookupError('作業指示が見つかりません')
+        if owner is not None and (legacy or owner != current['owner_id']):
+            if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production' AND active=1",
+                              (owner,)).fetchone():
+                raise ValueError('在籍中の制作担当者を選択してください')
+        if status in ('in_progress', 'done'):
+            # A line is unreviewed when its latest artwork file has no review yet.
+            unreviewed = self.query(db, """
+                SELECT l.label,f.filename
+                FROM job_lines jl
+                JOIN order_lines l ON l.id=jl.line_id
+                JOIN artwork_files f ON f.id=(SELECT id FROM artwork_files WHERE line_id=jl.line_id
+                                              ORDER BY submitted_at DESC,id DESC LIMIT 1)
+                WHERE jl.job_id=? AND NOT EXISTS (SELECT 1 FROM artwork_reviews r WHERE r.file_id=f.id)
+                ORDER BY l.id LIMIT 1
+            """, (job,)).fetchone()
+            if unreviewed:
+                raise ValueError(f'明細「{unreviewed["label"]}」の最新の入稿データ（{unreviewed["filename"]}）が'
+                                 '未審査のため、制作に着手できません。審査を登録してから担当を割り当ててください')
+        if owner != current['owner_id'] or status != current['status']:
+            self.query(db, 'UPDATE jobs SET owner_id=?,status=? WHERE id=?', (owner,status,job))
+            self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,status))
         return {'id': job}
 
     def record_quality_check(self, db, job, data):
