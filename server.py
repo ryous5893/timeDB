@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import date
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -254,6 +255,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks/complete', self.path):
+            return self.complete_sales_task(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
 
     def extend_quote(self, db, quote_id, data):
@@ -329,6 +332,25 @@ class Handler(SimpleHTTPRequestHandler):
             amounts = [line['amount'] for line in quote['lines']]
             quote['total'] = None if None in amounts else sum(amounts)
         return list(quotes.values())
+
+    def complete_sales_task(self, db, order, data):
+        task = int(data.get('task', 0))
+        closed_on = data.get('closed_on')
+        if not isinstance(closed_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', closed_on):
+            raise ValueError('完了日を入力してください')
+        try:
+            date.fromisoformat(closed_on)
+        except ValueError:
+            raise ValueError('完了日を入力してください') from None
+        updated = self.query(db, """
+            UPDATE sales_tasks SET closed_on=?
+            WHERE id=? AND order_id=? AND (closed_on IS NULL OR closed_on='')
+        """, (closed_on,task,order))
+        if not updated.rowcount:
+            if not self.query(db, 'SELECT 1 FROM sales_tasks WHERE id=? AND order_id=?', (task,order)).fetchone():
+                raise LookupError('この受注の確認タスクが見つかりません')
+            raise ValueError('この確認タスクはすでに完了しています')
+        return {'id': task, 'closed_on': closed_on}
 
     def save_destination_split(self, db, order, data):
         line = int(data.get('line', 0))
