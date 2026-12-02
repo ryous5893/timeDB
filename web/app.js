@@ -3,6 +3,8 @@ const endpoint = sales ? '/api/sales/orders' : '/api/production/jobs';
 const el = (id) => document.getElementById(id);
 let current;
 let master;
+let customerSelectionVersion = 0;
+let customerDetailRequest = 0;
 
 async function request(path, data) {
     const options = data === undefined ? {} : {
@@ -194,9 +196,9 @@ async function showQualityRuns(detailPath, job) {
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
 let machineStepsRequest = 0;
-async function showCustomerContacts(detailPath, row) {
+async function showOrderCustomerContacts(row) {
     const path = '/api/sales/customers/' + row.customer_id + '/contacts';
-    const target = el('customer-contacts');
+    const target = el('order-customer-contacts');
     target.replaceChildren();
     const entries = await request(path);
     if (current !== row) return;
@@ -302,7 +304,8 @@ async function showStepRuns(detailPath, row) {
         [run.process, run.staff, run.started_on, run.ended_on, run.good_count]));
 }
 
-async function show(row) {
+async function show(row, {syncCustomer = false} = {}) {
+    const selectionAtOpen = customerSelectionVersion;
     const detailPath = endpoint + '/' + row.id;
     const [items, related, sitePlans, lineJobs, returns] = await Promise.all([
         request(detailPath),
@@ -341,7 +344,7 @@ async function show(row) {
         el('confirm').disabled = row.status !== 'draft';
         el('payment-days').elements.payment_days.value = row.payment_days ?? 0;
         if (current !== row) return;
-        await showCustomerContacts(detailPath, row);
+        await showOrderCustomerContacts(row);
         await showDestinationSplits(detailPath, row, items);
         if (current !== row) return;
         await showArtworkReviews(detailPath, row);
@@ -360,10 +363,11 @@ async function show(row) {
             return item;
         }));
         const select = el('customer-select').elements.customer;
-        if (select.value !== String(row.customer_id)) {
+        if (syncCustomer && selectionAtOpen === customerSelectionVersion) {
             select.value = row.customer_id;
-            await showCustomer(row.customer_id);
         }
+        if (select.value === String(row.customer_id)) await showCustomer(row.customer_id);
+        if (current !== row) return;
         await showInvoiceLines(detailPath, row);
         if (current !== row) return;
         await showOrderPayments(detailPath, row);
@@ -476,8 +480,10 @@ async function showOrderNoteEntry(detailPath, row) {
 }
 
 async function showCustomer(id) {
+    const requestId = ++customerDetailRequest;
     const customer = await request('/api/sales/customers/' + id);
-    if (el('customer-select').elements.customer.value !== String(customer.id)) return;
+    if (requestId !== customerDetailRequest ||
+        el('customer-select').elements.customer.value !== String(customer.id)) return;
     el('customer-info').textContent = '取引先コード: ' + customer.code + '　取引先名: ' + customer.name;
     if (customer.contacts.length) {
         table(el('customer-contacts'), ['担当者', 'メールアドレス', '役割'], customer.contacts.map(contact =>
@@ -674,7 +680,7 @@ async function refresh() {
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期',...(sales ? ['見込金額'] : []),'詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
-        button.onclick = run(() => show(row));
+        button.onclick = run(() => show(row, {syncCustomer: sales}));
         const status = states[row.status] ?? row.status;
         return [row.number, row.title, sales ? row.customer : row.owner,
             row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on,
@@ -811,7 +817,7 @@ async function refreshAcceptedQuotes() {
     table(el('accepted-quote-list'), ['見積番号', '見積件名', '取引先', '受注番号', '受注件名', '受注'], quotes.map(quote => {
         const button = document.createElement('button');
         button.textContent = '受注を開く';
-        button.onclick = run(() => show(quote));
+        button.onclick = run(() => show(quote, {syncCustomer: true}));
         return [quote.quote_number, quote.quote_title, quote.customer, quote.number, quote.title, button];
     }));
 }
@@ -913,7 +919,7 @@ run(async () => {
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>取引先の連絡先</h3>
             <form id="customer-contact"><label>連絡先名<input name="name" type="text" required></label><label>メールアドレス<input name="email" type="email" required></label><label>役割<input name="role" type="text" required></label><button>登録</button></form>
-            <div id="customer-contacts"></div>
+            <div id="order-customer-contacts"></div>
         `);
         const contact = el('customer-contact');
         bind(contact, async data => {
@@ -928,7 +934,10 @@ run(async () => {
         }
         options(el('customer-select'), 'customer', master.customers);
         const customerSelect = el('customer-select').elements.customer;
-        customerSelect.onchange = run(() => showCustomer(customerSelect.value));
+        customerSelect.onchange = run(() => {
+            customerSelectionVersion++;
+            return showCustomer(customerSelect.value);
+        });
         el('customer-select').onsubmit = event => event.preventDefault();
         await showCustomer(customerSelect.value);
         el('detail').insertAdjacentHTML('beforeend', `
