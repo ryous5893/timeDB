@@ -94,6 +94,17 @@ class Handler(SimpleHTTPRequestHandler):
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returnable-lines', self.path):
+            return self.rows(db, """
+                SELECT sl.id,l.label,s.tracking,s.shipped_on,t.label AS site,
+                       sl.quantity-COALESCE((SELECT SUM(r.quantity) FROM returns r
+                                             WHERE r.shipment_line_id=sl.id),0) AS remaining
+                FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+                JOIN order_lines l ON l.id=sl.line_id
+                LEFT JOIN sites t ON t.id=s.site_id
+                WHERE s.job_id=? AND s.voided_at IS NULL
+                ORDER BY s.shipped_on,s.id,sl.id
+            """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
                                     FROM job_lines jl
@@ -142,6 +153,8 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError('入力形式が不正です')
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
+            return self.create_return(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
@@ -149,6 +162,35 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
+
+    def create_return(self, db, job, data):
+        shipment_line = int(data.get('shipment_line', 0))
+        quantity = data.get('quantity')
+        if type(quantity) is not int and not (
+                isinstance(quantity, str) and re.fullmatch(r'[0-9]+', quantity)):
+            raise ValueError('返品数は1以上の整数を指定してください')
+        quantity = int(quantity)
+        if not 1 <= quantity <= 2**63-1:
+            raise ValueError('返品数は1以上の有効な整数を指定してください')
+        reason = data.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('返品理由を入力してください')
+        db.execute('BEGIN IMMEDIATE')
+        detail = self.query(db, """
+            SELECT s.voided_at,sl.quantity,
+                   COALESCE((SELECT SUM(r.quantity) FROM returns r WHERE r.shipment_line_id=sl.id),0) AS returned
+            FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+            WHERE sl.id=? AND s.job_id=?
+        """, (shipment_line, job)).fetchone()
+        if not detail:
+            raise LookupError('この作業の出荷明細が見つかりません')
+        if detail['voided_at'] is not None:
+            raise ValueError('取消済みの出荷には返品を登録できません')
+        if detail['returned'] + quantity > detail['quantity']:
+            raise ValueError('返品数が出荷実績から既返品数を引いた残数を超えています')
+        returned = self.query(db, 'INSERT INTO returns(shipment_line_id,quantity,reason) VALUES(?,?,?)',
+                              (shipment_line, quantity, reason.strip())).lastrowid
+        return {'id': returned}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,

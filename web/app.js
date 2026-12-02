@@ -70,6 +70,8 @@ async function show(row) {
         showInvoices(related);
     }
     else {
+        await showReturnableLines(detailPath, row);
+        if (current?.id !== row.id) return;
         const form = el('deliver');
         options(form, 'line', items, 'label');
         const line = form.elements.line;
@@ -78,6 +80,22 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+async function showReturnableLines(detailPath, job) {
+    const form = el('return-shipment');
+    const button = form.querySelector('button');
+    button.disabled = true;
+    const lines = await request(detailPath + '/returnable-lines');
+    if (current?.id !== job.id) return;
+    const eligible = lines.filter(line => line.remaining > 0);
+    options(form, 'shipment_line', eligible.map(line => ({
+        id: line.id,
+        name: [line.shipped_on, line.site, line.tracking, line.label, `返品可能 ${line.remaining}`]
+            .filter(Boolean).join(' / ')
+    })));
+    button.disabled = !eligible.length;
+    el('return-status').hidden = Boolean(eligible.length);
 }
 
 function showInvoices(invoices) {
@@ -200,6 +218,25 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        el('assign').insertAdjacentHTML('beforebegin', `
+            <h3>返品登録</h3>
+            <form id="return-shipment"><label>出荷明細<select name="shipment_line" required></select></label>
+            <label>返品数<input name="quantity" type="number" min="1" required></label>
+            <label>返品理由<input name="reason" required></label><button>登録</button></form>
+            <p id="return-status" hidden>返品を登録できる出荷明細がありません。</p>
+        `);
+        const returnForm = el('return-shipment');
+        bind(returnForm, async data => {
+            const button = returnForm.querySelector('button');
+            button.disabled = true;
+            try {
+                await request(endpoint + '/' + current.id + '/returns', data);
+                returnForm.reset();
+            } catch (error) {
+                button.disabled = false;
+                throw error;
+            }
+        });
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
