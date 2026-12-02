@@ -41,6 +41,19 @@ FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
 JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
+# Planned quantity per delivery site for each order line, with what was
+# actually shipped to that site (voided shipments excluded).
+SITE_PLANS = """
+SELECT l.id AS line_id,l.label,s.label AS site,d.quantity AS planned,
+       COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
+                 JOIN shipments sh ON sh.id=sl.shipment_id
+                 WHERE sl.line_id=l.id AND sh.site_id=d.site_id
+                   AND sh.voided_at IS NULL),0) AS delivered
+FROM destination_splits d
+JOIN order_lines l ON l.id=d.line_id
+LEFT JOIN sites s ON s.id=d.site_id
+WHERE l.id IN ({lines}) ORDER BY l.id,d.site_id,d.id
+"""
 RETURN_RECORDS = """
 SELECT r.id,j.number AS job_number,s.shipped_on,t.label AS site,s.tracking,
        l.label,r.quantity,r.reason
@@ -96,6 +109,12 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'error': 'DB処理に失敗しました'}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def read(self, db):
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/outsourcing', self.path):
+            return self.rows(db, """SELECT o.id,v.name AS vendor,v.service,o.reference,
+                                           o.ordered_on,o.promised_on,o.state
+                                    FROM outsourcing o LEFT JOIN vendors v ON v.id=o.vendor_id
+                                    WHERE o.job_id=?
+                                    ORDER BY o.promised_on IS NULL,o.promised_on,o.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/shipments', self.path):
             return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,s.voided_at,t.label AS site
                                     FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
@@ -164,7 +183,21 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
-
+        if url.path == '/api/sales/urgent-notes':
+            keyword = parse_qs(url.query).get('q', [''])[-1].strip()
+            if not keyword:
+                raise ValueError('検索する語句を入力してください')
+            # Only notes of orders tagged 至急 whose body contains the keyword.
+            return self.rows(db, """SELECT o.id AS order_id,o.number,o.title,c.name AS customer,
+                                           n.recorded_on,s.name AS author,n.body
+                                    FROM order_notes n
+                                    JOIN orders o ON o.id=n.order_id
+                                    LEFT JOIN customers c ON c.id=o.customer_id
+                                    LEFT JOIN staff s ON s.id=n.staff_id
+                                    WHERE instr(n.body, ?) > 0
+                                      AND EXISTS (SELECT 1 FROM order_tags t WHERE t.order_id=o.id
+                                                    AND TRIM(t.label,char(9,10,11,12,13,32,12288))='至急')
+                                    ORDER BY n.recorded_on IS NULL,n.recorded_on,n.id""", (keyword,))
         if match := re.fullmatch(r'/api/sales/customers/(\d+)/contacts', self.path):
             return self.rows(db, """SELECT id,name,email,role FROM customer_contacts
                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
@@ -211,6 +244,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, 'SELECT label FROM order_tags WHERE order_id=? ORDER BY id', (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/site-plans', self.path):
+            return self.rows(db, SITE_PLANS.format(lines='SELECT id FROM order_lines WHERE order_id=?'),
+                             (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/site-plans', self.path):
+            return self.rows(db, SITE_PLANS.format(lines='SELECT line_id FROM job_lines WHERE job_id=?'),
+                             (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds', self.path):
             return self.order_holds(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
@@ -257,7 +296,7 @@ class Handler(SimpleHTTPRequestHandler):
                                   (int(match[1]),)).fetchone()
             if not customer:
                 raise LookupError('取引先が見つかりません')
-            terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
+            terms = self.rows(db, """SELECT billing_closing_day,payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
         if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
@@ -1110,6 +1149,9 @@ def main():
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')
+            columns = db.execute('PRAGMA table_info(customer_terms)')
+            if not any(column[1] == 'billing_closing_day' for column in columns):
+                db.execute('ALTER TABLE customer_terms ADD COLUMN billing_closing_day TEXT')
             db.execute("""CREATE TABLE IF NOT EXISTS shipment_receipts (
                             shipment_id INTEGER PRIMARY KEY REFERENCES shipments,
                             received_on TEXT, status TEXT NOT NULL
