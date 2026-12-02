@@ -139,6 +139,19 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showOrderNoteEntry(detailPath, row) {
+    const form = el('add-order-note');
+    const target = el('recorded-order-notes');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {staff, notes} = await request(detailPath + '/note-entry');
+    if (current !== row) return;
+    options(form, 'staff', staff);
+    if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
+    form.querySelector('button').disabled = !staff.length;
+    table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +185,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showOrderNoteEntry(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +443,16 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>担当者付きメモ</h3>
+            <form id="add-order-note"><label>担当者<select name="staff" required></select></label><label>メモ<textarea name="body" required></textarea></label><button>登録</button></form>
+            <div id="recorded-order-notes"></div>
+        `);
+        const form = el('add-order-note');
+        bind(form, async data => {
+            await request(endpoint + '/' + current.id + '/notes', data);
+            form.reset();
+        });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
