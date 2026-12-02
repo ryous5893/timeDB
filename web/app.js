@@ -339,6 +339,7 @@ async function show(row) {
         if (current !== row) return;
         await showArtworkFileForm(detailPath, row, items);
         el('confirm').disabled = row.status !== 'draft';
+        el('payment-days').elements.payment_days.value = row.payment_days ?? 0;
         if (current !== row) return;
         await showCustomerContacts(detailPath, row);
         await showDestinationSplits(detailPath, row, items);
@@ -829,11 +830,11 @@ async function showOrderPayments(detailPath, row) {
         [payment.number, payment.paid_on, payment.amount.toLocaleString('ja-JP') + '円']));
 }
 
-function bind(form, action) {
+function bind(form, action, successMessage = '登録しました') {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
         await action(data);
-        el('message').textContent = '登録しました';
+        el('message').textContent = successMessage;
         await refresh();
     });
 }
@@ -1013,6 +1014,7 @@ run(async () => {
             <div id="order-holds"></div>
         `);
         bind(el('create'), data => request(endpoint, data));
+        bind(el('payment-days'), data => request(endpoint + '/' + current.id, data), '更新しました');
         const addTag = el('add-order-tag');
         bind(addTag, async data => {
             await request(endpoint + '/' + current.id + '/tags', data);

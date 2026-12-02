@@ -426,6 +426,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.add_customer_contact(db, int(match[1]), data)
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
+            return self.update_payment_days(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/notes', self.path):
             return self.add_order_note(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
@@ -467,6 +469,18 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/tags', self.path):
             return self.add_order_tag(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    @staticmethod
+    def parse_payment_days(value):
+        if isinstance(value, bool) or not (
+            isinstance(value, int) or
+            isinstance(value, str) and re.fullmatch(r'[0-9]+', value)
+        ):
+            raise ValueError('支払いまでの日数は0以上の整数を入力してください')
+        days = int(value)
+        if days > 9223372036854775807:
+            raise ValueError('支払いまでの日数が範囲外です')
+        return days
 
     def add_artwork_file(self, db, order, data):
         line = int(data.get('line', 0))
@@ -733,6 +747,7 @@ class Handler(SimpleHTTPRequestHandler):
         if type(raw_quantity) is not int or not 0 < raw_quantity <= 2**63 - 1:
             raise ValueError('数量は1以上の整数で入力してください')
         quantity = raw_quantity
+        payment_days = self.parse_payment_days(data.get('payment_days', 0))
         db.execute('BEGIN IMMEDIATE')
         if not self.query(db, 'SELECT 1 FROM products WHERE id=? AND active=1', (product,)).fetchone():
             raise ValueError('現在取り扱っている商品を選択してください')
@@ -740,9 +755,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not site:
             raise ValueError('取引先の納品先がありません')
         number = 'ORD-' + uuid.uuid4().hex[:8].upper()
-        order = self.query(db, """INSERT INTO orders(number,customer_id,title,due_on,site_id)
-                                  VALUES(?,?,?,?,?)""",
-                           (number, customer, title, str(data.get('due_on', '')), site['id'])).lastrowid
+        order = self.query(db, """INSERT INTO orders(number,customer_id,title,due_on,site_id,payment_days)
+                                  VALUES(?,?,?,?,?,?)""",
+                           (number, customer, title, str(data.get('due_on', '')), site['id'],
+                            payment_days)).lastrowid
         line = self.query(db, """INSERT INTO order_lines(order_id,product_id,label,quantity)
                                  VALUES(?,?,?,?)""", (order, product, title, quantity)).lastrowid
         revision = self.query(db, 'INSERT INTO revisions(order_id,version,reason) VALUES(?,1,?)',
@@ -751,6 +767,14 @@ class Handler(SimpleHTTPRequestHandler):
                    (revision, line, quantity))
         self.query(db, 'INSERT INTO order_events(order_id,state) VALUES(?,?)', (order,'draft'))
         return {'id': order, 'number': number}
+
+    def update_payment_days(self, db, order_id, data):
+        payment_days = self.parse_payment_days(data.get('payment_days'))
+        updated = self.query(db, 'UPDATE orders SET payment_days=? WHERE id=?',
+                             (payment_days, order_id))
+        if not updated.rowcount:
+            raise LookupError('受注が見つかりません')
+        return {'id': order_id, 'payment_days': payment_days}
 
     def order_payments(self, db, order):
         invoices = self.rows(db, """SELECT id,number,status FROM invoices WHERE order_id=? ORDER BY id""", (order,))
@@ -1234,6 +1258,10 @@ def main():
     with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(orders)')}
+            if 'payment_days' not in columns:
+                db.execute("""ALTER TABLE orders ADD COLUMN payment_days
+                              INTEGER NOT NULL DEFAULT 0 CHECK(payment_days >= 0)""")
             ensure_order_tag_uniqueness(db)
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
