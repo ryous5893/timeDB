@@ -87,6 +87,11 @@ class Handler(SimpleHTTPRequestHandler):
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/notes', self.path):
+            return self.rows(db, """SELECT n.recorded_on,s.name AS author,n.body
+                                    FROM order_notes n LEFT JOIN staff s ON s.id=n.staff_id
+                                    WHERE n.order_id=?
+                                    ORDER BY n.recorded_on IS NULL,n.recorded_on,n.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
                                     FROM job_lines jl

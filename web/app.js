@@ -42,6 +42,7 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
+    const notes = sales ? await request(detailPath + '/notes') : [];
     const [items, sites] = await Promise.all([
         request(detailPath),
         sales ? [] : request(detailPath + '/sites')
@@ -49,6 +50,15 @@ async function show(row) {
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
+    if (sales) {
+        const target = el('order-notes');
+        if (notes.length) {
+            table(target, ['記録日時', '担当者', 'メモ'], notes.map(note =>
+                [note.recorded_on, note.author, note.body]));
+        } else {
+            target.textContent = 'メモはありません';
+        }
+    }
     table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) el('confirm').disabled = row.status !== 'draft';
@@ -119,6 +129,11 @@ run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(refresh);
     if (sales) {
+        const notesHeading = document.createElement('h3');
+        notesHeading.textContent = '案件メモ';
+        const notes = document.createElement('div');
+        notes.id = 'order-notes';
+        el('lines').after(notesHeading, notes);
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
         bind(el('create'), data => request(endpoint, data));
