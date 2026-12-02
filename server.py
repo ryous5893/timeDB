@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -87,6 +89,20 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        url = urlsplit(self.path)
+        if url.path == '/api/production/staff-on-duty':
+            day = parse_qs(url.query).get('on', [''])[-1]
+            try:
+                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                    raise ValueError
+                date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+            except ValueError:
+                raise ValueError('日付を指定してください') from None
+            # Production staff who have a shift on the given day.
+            return self.rows(db, """SELECT s.id,s.name,sh.work_on,sh.starts_at,sh.ends_at
+                                    FROM staff_shifts sh JOIN staff s ON s.id=sh.staff_id
+                                    WHERE sh.work_on=? AND s.department='production'
+                                    ORDER BY sh.starts_at IS NULL,sh.starts_at,s.id,sh.id""", (day,))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
