@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -106,16 +107,25 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
-        if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
-            overdue_only = self.path.endswith('?outsourcing=overdue')
+        url = urlsplit(self.path)
+        if url.path == '/api/production/jobs':
+            filters = parse_qs(url.query)
+            if (set(filters) - {'outsourcing', 'owner'}
+                    or filters.get('outsourcing', ['overdue']) != ['overdue']
+                    or filters.get('owner', ['none']) != ['none']):
+                raise ValueError('絞り込み条件が不正です')
+            overdue_only = 'outsourcing' in filters
+            unassigned_only = 'owner' in filters
+            # "Unassigned" = no owner set, or the owner no longer exists in staff.
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id
-                                    WHERE NOT ? OR EXISTS (
+                                    WHERE (NOT ? OR EXISTS (
                                         SELECT 1 FROM outsourcing o
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
-                                    )
-                                    ORDER BY j.id""", (overdue_only,))
+                                    ))
+                                      AND (NOT ? OR s.id IS NULL)
+                                    ORDER BY j.id""", (overdue_only, unassigned_only))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):

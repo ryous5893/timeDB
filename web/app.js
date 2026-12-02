@@ -101,9 +101,16 @@ function run(action) {
 }
 
 async function refresh() {
-    const overdueOnly = !sales && el('overdue-outsourcing').checked;
-    const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
-    if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
+    const filterQuery = () => {
+        const params = new URLSearchParams();
+        if (!sales && el('overdue-outsourcing').checked) params.set('outsourcing', 'overdue');
+        if (!sales && el('unassigned-only').checked) params.set('owner', 'none');
+        return params.toString();
+    };
+    const query = filterQuery();
+    const filtered = query !== '';
+    const rows = await request(filtered ? endpoint + '?' + query : endpoint);
+    if (filterQuery() !== query) return;
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -113,7 +120,7 @@ async function refresh() {
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
-        else if (overdueOnly) {
+        else if (filtered) {
             current = undefined;
             el('detail').hidden = true;
         }
@@ -204,6 +211,7 @@ run(async () => {
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        el('unassigned-only').onchange = run(refresh);
     }
     await refresh();
     if (sales) await refreshDraftQuotes();
