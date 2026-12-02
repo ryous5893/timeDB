@@ -5,6 +5,11 @@
 <h3>連絡先</h3>
 <div id="customer-contacts"></div>
 </section>
+<section id="urgent-notes">
+<h2>至急案件の記録検索</h2>
+<form id="urgent-note-search"><label>記録に含む語句<input name="q" type="search" value="午前必着" required></label><button>検索</button></form>
+<div id="urgent-note-list"></div>
+</section>
 <section id="draft-quotes">
 <h2>下書き見積</h2>
 <div id="quote-list"></div>
@@ -15,4 +20,9 @@
 <form id="extend-quote"><label>新しい有効期限<input name="expires_on" type="date" required></label><button>延長</button></form>
 </div>
 </section>
+<section id="accepted-quotes">
+<h2>採用済み見積</h2>
+<div id="accepted-quote-list"></div>
+</section>
 <section id="detail" hidden><h2 id="title"></h2><p>約束納期 <span id="order-due-on"></span></p><div id="lines"></div><h3>返品履歴</h3><div id="returns"></div><button id="confirm">受注を確定</button></section><p id="message" role="status"></p><script type="module" src="/app.js"></script></main></html>
+
