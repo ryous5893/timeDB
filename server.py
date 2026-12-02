@@ -14,13 +14,26 @@ import webbrowser
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / 'company.sqlite'
 LOG = logging.getLogger('sql')
-LINES = """
+ORDER_LINES = """
 SELECT l.id,l.label,l.order_id,
-       COALESCE((SELECT rl.quantity FROM revision_lines rl JOIN revisions r ON r.id=rl.revision_id
-                 WHERE rl.line_id=l.id ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
+       COALESCE((SELECT rl.quantity FROM revision_lines rl
+                 JOIN approved_revisions r ON r.id=rl.revision_id
+                 WHERE rl.line_id=l.id AND r.order_id=l.order_id
+                 ORDER BY r.version DESC LIMIT 1),l.quantity) AS quantity,
        COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
-                 JOIN shipments s ON s.id=sl.shipment_id WHERE sl.line_id=l.id),0) AS delivered
+                 JOIN shipments s ON s.id=sl.shipment_id
+                 WHERE sl.line_id=l.id AND s.voided_at IS NULL),0) AS delivered
 FROM order_lines l
+WHERE l.order_id=? ORDER BY l.id
+"""
+JOB_LINES = """
+SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,
+       COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
+                 JOIN shipments s ON s.id=sl.shipment_id
+                 WHERE sl.line_id=l.id AND s.job_id=jl.job_id
+                   AND s.voided_at IS NULL),0) AS delivered
+FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+WHERE jl.job_id=? ORDER BY l.id
 """
 
 class Handler(SimpleHTTPRequestHandler):
@@ -81,10 +94,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
-            return self.rows(db, LINES + ' WHERE l.order_id=? ORDER BY l.id', (int(match[1]),))
+            return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
-            return self.rows(db, LINES + """ JOIN job_lines jl ON jl.line_id=l.id
-                                              WHERE jl.job_id=? ORDER BY l.id""", (int(match[1]),))
+            return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):
