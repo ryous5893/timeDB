@@ -96,8 +96,9 @@ function showInvoices(invoices) {
 async function showDestinationSplits(detailPath, order, items) {
     const form = el('destination-split');
     const button = form.querySelector('button');
-    form.hidden = order.status !== 'confirmed';
-    if (form.hidden) return;
+    const plans = el('destination-plans');
+    plans.hidden = order.status !== 'confirmed';
+    if (plans.hidden) return;
     button.disabled = true;
     const sites = await request(detailPath + '/destination-splits');
     if (current?.id !== order.id) return;
@@ -213,11 +214,12 @@ run(async () => {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
         el('confirm').insertAdjacentHTML('afterend', `
-            <form id="destination-split" hidden><h3>納品先ごとの予定数</h3>
+            <div id="destination-plans" hidden><h3>納品先ごとの予定数</h3>
+            <form id="destination-split">
             <label>対象明細<select name="line" required></select></label>
             <label>納品先<select name="site" required></select></label>
             <label>予定数<input type="number" name="quantity" min="0" required></label>
-            <button>保存</button></form>
+            <button>保存</button></form></div>
         `);
         bind(el('destination-split'), data => request(endpoint + '/' + current.id + '/destination-splits', data));
         const invoiceHeading = document.createElement('h3');
