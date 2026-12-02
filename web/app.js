@@ -56,15 +56,17 @@ const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related] = await Promise.all([
+    const [items, related, sitePlans] = await Promise.all([
         request(detailPath),
-        request(detailPath + (sales ? '/invoices' : '/sites'))
+        request(detailPath + (sales ? '/invoices' : '/sites')),
+        request(detailPath + '/site-plans')
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
+    showSitePlans(sitePlans);
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
@@ -78,6 +80,17 @@ async function show(row) {
         line.onchange();
         await showStepMachines(detailPath, row);
     }
+}
+
+function showSitePlans(plans) {
+    const target = el('site-plans');
+    if (!plans.length) {
+        target.textContent = '納品先別の予定はありません';
+        return;
+    }
+    table(target, ['明細', '納品先', '予定数', '納品済', '残数'], plans.map(plan =>
+        [plan.label, plan.site, plan.planned, plan.delivered,
+         plan.planned == null ? null : plan.planned - plan.delivered]));
 }
 
 function showInvoices(invoices) {
@@ -205,6 +218,11 @@ run(async () => {
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
     }
+    const sitePlanHeading = document.createElement('h3');
+    sitePlanHeading.textContent = '納品先別の予定数';
+    const sitePlans = document.createElement('div');
+    sitePlans.id = 'site-plans';
+    el('lines').after(sitePlanHeading, sitePlans);
     await refresh();
     if (sales) await refreshDraftQuotes();
 })();
