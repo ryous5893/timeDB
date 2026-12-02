@@ -203,6 +203,8 @@ async function show(row) {
         await showArtworkFileForm(detailPath, row, items);
         el('confirm').disabled = row.status !== 'draft';
         await showDestinationSplits(detailPath, row, items);
+        if (current !== row) return;
+        await showArtworkReviews(detailPath, row);
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showInvoiceLines(detailPath, row);
@@ -284,6 +286,24 @@ async function showTasks(detailPath, order) {
     }
     table(target, ['確認内容', '担当', '期限'], tasks.map(task =>
         [task.title, task.staff, task.due_on]));
+}
+
+async function showArtworkReviews(detailPath, row) {
+    const form = el('add-artwork-review');
+    const target = el('artwork-reviews');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {files, reviews, staff} = await request(detailPath + '/artwork-reviews');
+    if (current !== row) return;
+    const titles = new Map(files.map(file => [file.id, file.label + ' ' + file.version_label + '版 ' + file.filename]));
+    const latest = files.filter(file => file.latest);
+    options(form, 'file', latest.map(file => ({id: file.id, name: titles.get(file.id)})));
+    options(form, 'staff', staff);
+    form.querySelector('button').disabled = !latest.length || !staff.length;
+    const decisions = {approved: '承認', returned: '差し戻し'};
+    table(target, ['入稿ファイル', '審査担当', '結果', '備考', '審査日時'], reviews.map(review =>
+        [titles.get(review.file_id), review.reviewer, decisions[review.decision] ?? review.decision,
+         review.note, review.checked_on]));
 }
 
 async function showCustomerCard(order) {
@@ -538,6 +558,16 @@ run(async () => {
             <label>予定数<input type="number" name="quantity" min="0" required></label>
             <button>保存</button></form></div>
         `);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>入稿の審査</h3>
+            <form id="add-artwork-review"><label>最新版<select name="file" required></select></label><label>審査担当<select name="staff" required></select></label><label>結果<select name="decision"><option value="approved">承認</option><option value="returned">差し戻し</option></select></label><label>備考<input name="note"></label><button>登録</button></form>
+            <div id="artwork-reviews"></div>
+        `);
+        const addArtworkReview = el('add-artwork-review');
+        bind(addArtworkReview, async data => {
+            await request(endpoint + '/' + current.id + '/artwork-reviews', data);
+            addArtworkReview.reset();
+        });
         bind(el('destination-split'), data => request(endpoint + '/' + current.id + '/destination-splits', data));
         const invoiceHeading = document.createElement('h3');
         invoiceHeading.textContent = '請求・入金';
