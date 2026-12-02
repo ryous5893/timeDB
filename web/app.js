@@ -178,6 +178,14 @@ async function show(row) {
         if (current?.id !== row.id) return;
         await showInventoryLots(row);
         if (current?.id !== row.id) return;
+        const assignment = el('assign');
+        const owners = [{id: '', name: '未割当'}, ...master.staff];
+        if (row.owner_id != null && !master.staff.some(staff => staff.id === row.owner_id)) {
+            owners.push({id: row.owner_id, name: (row.owner ?? '不明') + '（現在の担当）'});
+        }
+        options(assignment, 'owner', owners);
+        assignment.elements.owner.value = row.owner_id ?? '';
+        assignment.elements.status.value = row.status;
         const form = el('deliver');
         const eligible = items.filter(item => item.order_status !== 'cancelled');
         const hasCancelled = eligible.length !== items.length;
@@ -471,11 +479,10 @@ run(async () => {
             quality.reset();
         });
         const assign = el('assign');
-        options(assign, 'owner', master.staff);
-        if (!master.staff.length) {
-            assign.elements.owner.add(new Option('選択できる担当者がいません', ''));
-            assign.querySelector('button').disabled = true;
-        }
+        assign.elements.owner.required = false;
+        assign.querySelector('button').insertAdjacentHTML('beforebegin',
+            '<label>作業状態<select name="status" required><option value="queued">着手待ち</option>' +
+            '<option value="in_progress">作業中</option><option value="done">完了</option></select></label>');
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         const reserve = el('reserve-material');
         bind(reserve, async data => {
