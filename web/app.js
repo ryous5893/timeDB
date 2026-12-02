@@ -83,6 +83,7 @@ async function show(row) {
     table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) {
+        el('order-due-on').textContent = row.due_on || '未設定';
         el('confirm').disabled = row.status !== 'draft';
         showInvoices(related);
         await showTasks(detailPath, row);
