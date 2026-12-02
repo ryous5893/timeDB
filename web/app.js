@@ -226,6 +226,8 @@ async function show(row) {
         showInvoices(related);
         await showInvoiceLines(detailPath, row);
         if (current?.id !== row.id) return;
+        if (current !== row) return;
+        await showOrderNoteEntry(detailPath, row);
         await showTasks(detailPath, row);
         if (current?.id !== row.id) return;
         await showCustomerCard(row);
@@ -294,6 +296,19 @@ async function showArtworkVersions(detailPath, row) {
     }
     table(target, ['明細', '版', 'ファイル名', '入稿日'], files.map(file =>
         [file.label, file.version_label, file.filename, file.submitted_at]));
+}
+
+async function showOrderNoteEntry(detailPath, row) {
+    const form = el('add-order-note');
+    const target = el('recorded-order-notes');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {staff, notes} = await request(detailPath + '/note-entry');
+    if (current !== row) return;
+    options(form, 'staff', staff);
+    if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
+    form.querySelector('button').disabled = !staff.length;
+    table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
 }
 
 async function showTasks(detailPath, order) {
@@ -653,6 +668,16 @@ run(async () => {
         const customerCard = document.createElement('div');
         customerCard.id = 'customer-card';
         el('lines').before(customerCardHeading, customerCard);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>担当者付きメモ</h3>
+            <form id="add-order-note"><label>担当者<select name="staff" required></select></label><label>メモ<textarea name="body" required></textarea></label><button>登録</button></form>
+            <div id="recorded-order-notes"></div>
+        `);
+        const addOrderNote = el('add-order-note');
+        bind(addOrderNote, async data => {
+            await request(endpoint + '/' + current.id + '/notes', data);
+            addOrderNote.reset();
+        });
         bindOrderQuantity(el('create').elements.quantity);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>保留と解除履歴</h3>

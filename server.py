@@ -198,6 +198,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, RETURN_RECORDS + """
                                WHERE l.order_id=? ORDER BY s.shipped_on,s.id,sl.id,r.id
                            """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/note-entry', self.path):
+            return self.note_entry(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
             return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
                                     FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
@@ -297,6 +299,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.save_destination_split(db, int(match[1]), data)
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/notes', self.path):
+            return self.add_order_note(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
             return self.create_return(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-files', self.path):
@@ -500,6 +504,29 @@ class Handler(SimpleHTTPRequestHandler):
             split = self.query(db, 'INSERT INTO destination_splits(line_id,site_id,quantity) VALUES(?,?,?)',
                                (line, site, quantity)).lastrowid
         return {'id': split}
+
+    def note_entry(self, db, order):
+        notes = self.rows(db, """SELECT n.body,n.recorded_on,s.name AS staff FROM order_notes n
+                                 LEFT JOIN staff s ON s.id=n.staff_id WHERE n.order_id=?
+                                 ORDER BY n.recorded_on,n.id""", (order,))
+        staff = self.rows(db, "SELECT id,name FROM staff WHERE active=1 AND department='sales' ORDER BY id")
+        return {'notes': notes, 'staff': staff}
+
+    def add_order_note(self, db, order, data):
+        staff = int(data.get('staff', 0))
+        body = data.get('body')
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError('メモを入力してください')
+        body = body.strip()
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM orders WHERE id=?', (order,)).fetchone():
+            raise LookupError('受注が見つかりません')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='sales' AND active=1",
+                          (staff,)).fetchone():
+            raise ValueError('在籍中の担当者を選択してください')
+        note = self.query(db, """INSERT INTO order_notes(order_id,staff_id,body,recorded_on)
+                                  VALUES(?,?,?,CURRENT_TIMESTAMP)""", (order,staff,body)).lastrowid
+        return {'id': note}
 
     def create_order(self, db, data):
         title = str(data.get('title', ''))
