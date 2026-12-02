@@ -41,6 +41,16 @@ FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
 JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
+RETURN_RECORDS = """
+SELECT r.id,j.number AS job_number,s.shipped_on,t.label AS site,s.tracking,
+       l.label,r.quantity,r.reason
+FROM returns r
+JOIN shipment_lines sl ON sl.id=r.shipment_line_id
+JOIN shipments s ON s.id=sl.shipment_id
+JOIN jobs j ON j.id=s.job_id
+JOIN order_lines l ON l.id=sl.line_id
+LEFT JOIN sites t ON t.id=s.site_id
+"""
 
 class Handler(SimpleHTTPRequestHandler):
     def query(self, db, sql, params=()):
@@ -90,6 +100,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,s.voided_at,t.label AS site
                                     FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
                                     WHERE s.job_id=? ORDER BY s.shipped_on,s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
+            return self.rows(db, RETURN_RECORDS + """
+                               WHERE s.job_id=? ORDER BY s.shipped_on,s.id,sl.id,r.id
+                           """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
             return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
@@ -178,6 +192,10 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN order_lines l ON l.id=jl.line_id
                                     JOIN jobs j ON j.id=jl.job_id
                                     WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/returns', self.path):
+            return self.rows(db, RETURN_RECORDS + """
+                               WHERE l.order_id=? ORDER BY s.shipped_on,s.id,sl.id,r.id
+                           """, (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
             return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
                                     FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
@@ -201,6 +219,14 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN order_lines l ON l.id=il.line_id
                                     WHERE i.order_id=?
                                     ORDER BY i.issued_on,i.number,il.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)/terms', self.path):
+            customer = self.query(db, 'SELECT name,code FROM customers WHERE id=?',
+                                  (int(match[1]),)).fetchone()
+            if not customer:
+                raise LookupError('取引先が見つかりません')
+            terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
+                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
+            return dict(customer) | {'terms': terms}
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
@@ -581,15 +607,13 @@ class Handler(SimpleHTTPRequestHandler):
     def deliver(self, db, data):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
-        quantity = int(data.get('quantity', 0))
+        quantity = positive_quantity(data.get('quantity'), '納品数')
         site = int(data.get('site', 0))
         shipped_on = str(data.get('shipped_on', ''))
         tracking = str(data.get('tracking', ''))
         request_key = data.get('request_key')
         if not isinstance(request_key, str) or not request_key.strip():
             raise ValueError('納品リクエストキーを指定してください')
-        if quantity <= 0:
-            raise ValueError('納品数は1以上を指定してください')
 
         # Serialize the duplicate and remaining-quantity checks with the insert.
         db.execute('BEGIN IMMEDIATE')
@@ -651,12 +675,12 @@ class Handler(SimpleHTTPRequestHandler):
         return {'id': shipment}
 
 
-def positive_quantity(value):
+def positive_quantity(value, label='取り置き数'):
     if type(value) is not int and not (isinstance(value, str) and re.fullmatch(r'[0-9]+', value)):
-        raise ValueError('取り置き数は1以上の整数を指定してください')
+        raise ValueError(f'{label}は1以上の整数を指定してください')
     quantity = int(value)
     if not 1 <= quantity <= 2**63-1:
-        raise ValueError('取り置き数は1以上の有効な整数を指定してください')
+        raise ValueError(f'{label}は1以上の有効な整数を指定してください')
     return quantity
 
 
