@@ -87,6 +87,13 @@ class Handler(SimpleHTTPRequestHandler):
                 'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
             }
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
+            return self.rows(db, """SELECT jl.line_id,s.id,s.label
+                                    FROM job_lines jl
+                                    JOIN order_lines l ON l.id=jl.line_id
+                                    JOIN orders o ON o.id=l.order_id
+                                    JOIN sites s ON s.customer_id=o.customer_id
+                                    WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
@@ -166,12 +173,57 @@ class Handler(SimpleHTTPRequestHandler):
         job = int(data.get('job', 0))
         line = int(data.get('line', 0))
         quantity = int(data.get('quantity', 0))
-        if not self.query(db, 'SELECT 1 FROM job_lines WHERE job_id=? AND line_id=?', (job,line)).fetchone():
+        site = int(data.get('site', 0))
+        shipped_on = str(data.get('shipped_on', ''))
+        tracking = str(data.get('tracking', ''))
+        request_key = data.get('request_key')
+        if not isinstance(request_key, str) or not request_key.strip():
+            raise ValueError('納品リクエストキーを指定してください')
+        if quantity <= 0:
+            raise ValueError('納品数は1以上を指定してください')
+
+        # Serialize the duplicate and remaining-quantity checks with the insert.
+        db.execute('BEGIN IMMEDIATE')
+        existing = self.query(db, """SELECT s.id,s.job_id,s.site_id,s.shipped_on,s.tracking,
+                                             sl.line_id,sl.quantity
+                                      FROM shipments s JOIN shipment_lines sl ON sl.shipment_id=s.id
+                                      WHERE s.request_key=? ORDER BY s.id LIMIT 1""", (request_key,)).fetchone()
+        if existing:
+            if tuple(existing)[1:] != (job, site, shipped_on, tracking, line, quantity):
+                raise ValueError('同じ納品リクエストキーが異なる入力で使われています')
+            return {'id': existing['id']}
+
+        allocation = self.query(db, """
+            SELECT jl.allocated,o.customer_id,
+                   COALESCE((SELECT rl.quantity FROM revision_lines rl
+                             JOIN approved_revisions r ON r.id=rl.revision_id
+                             WHERE rl.line_id=l.id AND r.order_id=l.order_id
+                             ORDER BY r.version DESC LIMIT 1),l.quantity) AS ordered
+            FROM job_lines jl
+            JOIN order_lines l ON l.id=jl.line_id
+            JOIN orders o ON o.id=l.order_id
+            WHERE jl.job_id=? AND jl.line_id=?
+        """, (job,line)).fetchone()
+        if not allocation:
             raise ValueError('作業対象の明細を指定してください')
+        if not self.query(db, 'SELECT 1 FROM sites WHERE id=? AND customer_id=?',
+                          (site, allocation['customer_id'])).fetchone():
+            raise ValueError('受注の取引先に属する納品先を指定してください')
+
+        delivered = self.query(db, """
+            SELECT COALESCE(SUM(sl.quantity),0) AS order_total,
+                   COALESCE(SUM(CASE WHEN s.job_id=? THEN sl.quantity ELSE 0 END),0) AS job_total
+            FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+            WHERE sl.line_id=? AND s.voided_at IS NULL
+        """, (job,line)).fetchone()
+        if (allocation['allocated'] is None or allocation['ordered'] is None
+                or delivered['job_total'] + quantity > allocation['allocated']
+                or delivered['order_total'] + quantity > allocation['ordered']):
+            raise ValueError('納品数が作業指示または受注の残数を超えています')
+
         shipment = self.query(db, """INSERT INTO shipments(job_id,site_id,shipped_on,tracking,request_key)
                                      VALUES(?,?,?,?,?)""",
-                              (job, int(data.get('site', 0)), str(data.get('shipped_on', '')),
-                               str(data.get('tracking', '')), str(data.get('request_key', '')))).lastrowid
+                              (job, site, shipped_on, tracking, request_key)).lastrowid
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
