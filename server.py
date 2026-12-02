@@ -605,7 +605,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def accepted_quotes(self, db):
         return self.rows(db, """SELECT q.number AS quote_number,q.title AS quote_title,
-                                       c.name AS customer,o.id,o.number,o.title,o.status,o.due_on
+                                       c.name AS customer,o.*
                                 FROM quotes q
                                 JOIN quote_conversions qc ON qc.quote_id=q.id
                                 JOIN orders o ON o.id=qc.order_id
