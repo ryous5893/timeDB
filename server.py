@@ -258,6 +258,21 @@ class Handler(SimpleHTTPRequestHandler):
             terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
+        if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/revision-quantities', self.path):
+            lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
+                     else 'SELECT line_id FROM job_lines WHERE job_id=?')
+            def revision(column, condition):
+                return f"""(SELECT {column} FROM revision_lines rl JOIN revisions r ON r.id=rl.revision_id
+                            WHERE rl.line_id=l.id AND r.order_id=l.order_id AND {condition}
+                            ORDER BY r.version DESC,r.id DESC LIMIT 1)"""
+            return self.rows(db, f"""SELECT l.id,l.label,
+                                            {revision('rl.quantity', 'r.version=1')} AS initial_quantity,
+                                            {revision('rl.quantity', 'r.approved_at IS NOT NULL')} AS approved_quantity,
+                                            {revision('r.version', 'r.approved_at IS NOT NULL')} AS approved_version,
+                                            {revision('rl.quantity', 'r.approved_at IS NULL')} AS unapproved_quantity,
+                                            {revision('r.version', 'r.approved_at IS NULL')} AS unapproved_version
+                                     FROM order_lines l WHERE l.id IN ({lines})
+                                     ORDER BY l.id""", (int(match[2]),))
         if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
             lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
                      else 'SELECT line_id FROM job_lines WHERE job_id=?')
