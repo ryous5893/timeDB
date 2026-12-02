@@ -115,6 +115,15 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-findings', self.path):
             return self.quality_findings(db, int(match[1]))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/failed-check-findings', self.path):
+            return self.rows(db, """SELECT c.id AS check_id,p.name AS process,r.started_on,r.ended_on,
+                                           c.inspected,c.rejected,f.finding
+                                    FROM quality_checks c JOIN step_runs r ON r.id=c.run_id
+                                    JOIN process_steps s ON s.id=r.step_id
+                                    LEFT JOIN process_types p ON p.id=s.process_id
+                                    LEFT JOIN quality_findings f ON f.check_id=c.id
+                                    WHERE s.job_id=? AND c.outcome='failed'
+                                    ORDER BY s.sequence,r.id,c.id,f.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
             return self.rows(db, """SELECT r.id,r.started_on,r.ended_on,t.name AS process
                                     FROM step_runs r JOIN process_steps s ON s.id=r.step_id
@@ -161,6 +170,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
+        if self.path == '/api/sales/accepted-quotes':
+            return self.accepted_quotes(db)
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
@@ -495,6 +506,16 @@ class Handler(SimpleHTTPRequestHandler):
             amounts = [line['amount'] for line in quote['lines']]
             quote['total'] = None if None in amounts else sum(amounts)
         return list(quotes.values())
+
+    def accepted_quotes(self, db):
+        return self.rows(db, """SELECT q.number AS quote_number,q.title AS quote_title,
+                                       c.name AS customer,o.id,o.number,o.title,o.status,o.due_on
+                                FROM quotes q
+                                JOIN quote_conversions qc ON qc.quote_id=q.id
+                                JOIN orders o ON o.id=qc.order_id
+                                JOIN customers c ON c.id=o.customer_id
+                                WHERE q.status='accepted'
+                                ORDER BY q.number,q.id""")
 
     def artwork_reviews(self, db, order):
         files = self.rows(db, """
