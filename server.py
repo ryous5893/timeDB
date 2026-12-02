@@ -175,8 +175,6 @@ class Handler(SimpleHTTPRequestHandler):
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     ))
                                     ORDER BY j.id""", (include_cancelled, overdue_only))
-        if match := re.fullmatch(r'/api/sales/orders/(\d+)/artwork-files', self.path):
-            return self.artwork_files(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l
@@ -227,6 +225,13 @@ class Handler(SimpleHTTPRequestHandler):
             terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
+        if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
+            lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
+                     else 'SELECT line_id FROM job_lines WHERE job_id=?')
+            return self.rows(db, f"""SELECT l.label,f.version_label,f.filename,f.submitted_at
+                                     FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
+                                     WHERE f.line_id IN ({lines})
+                                     ORDER BY f.line_id,f.submitted_at DESC,f.id DESC""", (int(match[2]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
@@ -297,11 +302,6 @@ class Handler(SimpleHTTPRequestHandler):
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-runs', self.path):
             return self.add_step_run(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
-
-    def artwork_files(self, db, order):
-        return self.rows(db, """SELECT f.id,f.line_id,l.label,f.filename,f.version_label,f.submitted_at
-                                FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
-                                WHERE l.order_id=? ORDER BY f.line_id,f.submitted_at DESC,f.id DESC""", (order,))
 
     def add_artwork_file(self, db, order, data):
         line = int(data.get('line', 0))
