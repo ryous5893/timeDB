@@ -551,12 +551,15 @@ function run(action) {
 async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const includeCancelled = !sales && el('include-cancelled-orders').checked;
+    const taggedOnly = sales && el('tagged-orders').checked;
     const filters = new URLSearchParams();
     if (overdueOnly) filters.set('outsourcing', 'overdue');
     if (includeCancelled) filters.set('cancelled', 'include');
+    if (taggedOnly) filters.set('tags', 'present');
     const rows = await request(filters.size ? endpoint + '?' + filters : endpoint);
-    if (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
-        el('include-cancelled-orders').checked !== includeCancelled)) return;
+    if ((sales && el('tagged-orders').checked !== taggedOnly) ||
+        (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
+            el('include-cancelled-orders').checked !== includeCancelled))) return;
     if (!sales && el('job-sort').value === 'due') {
         rows.sort((left, right) => {
             if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
@@ -574,7 +577,7 @@ async function refresh() {
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
-        else if (!sales) {
+        else if (!sales || taggedOnly) {
             current = undefined;
             el('detail').hidden = true;
         }
@@ -763,6 +766,15 @@ run(async () => {
             addArtworkFile.reset();
         });
         options(el('create'), 'customer', master.customers);
+        const tagLabel = document.createElement('label');
+        const tagFilter = document.createElement('input');
+        tagFilter.type = 'checkbox';
+        tagFilter.id = 'tagged-orders';
+        tagFilter.onchange = run(refresh);
+        const tagCaption = document.createElement('span');
+        tagCaption.append(tagFilter, ' タグ付き案件のみ');
+        tagLabel.append(tagCaption);
+        el('list').before(tagLabel);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>取引先の連絡先</h3>
             <form id="customer-contact"><label>連絡先名<input name="name" type="text" required></label><label>メールアドレス<input name="email" type="email" required></label><label>役割<input name="role" type="text" required></label><button>登録</button></form>

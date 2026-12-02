@@ -161,9 +161,17 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
-        if self.path == '/api/sales/orders':
+        orders_query = parse_qs(url.query)
+        if url.path == '/api/sales/orders' and (
+                not orders_query or orders_query == {'tags': ['present']}):
+            tagged_only = 'tags' in orders_query
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
-                                    JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
+                                    JOIN customers c ON c.id=o.customer_id
+                                    WHERE NOT ? OR EXISTS (
+                                        SELECT 1 FROM order_tags t WHERE t.order_id=o.id
+                                          AND TRIM(t.label,char(9,10,11,12,13,32,12288)) <> ''
+                                    )
+                                    ORDER BY o.number""", (tagged_only,))
         if url.path == '/api/production/jobs':
             filters = parse_qs(url.query)
             overdue_only = 'overdue' in filters.get('outsourcing', [])
