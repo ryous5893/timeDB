@@ -41,14 +41,25 @@ function table(target, headers, rows) {
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
 async function show(row) {
-    const items = await request(endpoint + '/' + row.id);
+    const detailPath = endpoint + '/' + row.id;
+    const [items, sites] = await Promise.all([
+        request(detailPath),
+        sales ? [] : request(detailPath + '/sites')
+    ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
     table(el('lines'), ['明細','確定数','納品済','残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, (item.quantity - item.delivered) || '未入力']));
     if (sales) el('confirm').disabled = row.status !== 'draft';
-    else options(el('deliver'), 'line', items, 'label');
+    else {
+        const form = el('deliver');
+        options(form, 'line', items, 'label');
+        const line = form.elements.line;
+        line.onchange = () => options(form, 'site',
+            sites.filter(site => site.line_id === Number(line.value)), 'label');
+        line.onchange();
+    }
 }
 
 function run(action) {
@@ -83,6 +94,27 @@ function bind(form, action) {
     });
 }
 
+function bindDelivery(form) {
+    const submit = form.querySelector('button');
+    let attempt;
+    bind(form, async data => {
+        const payload = {...data, job: current.id};
+        const fingerprint = JSON.stringify(payload);
+        if (attempt?.fingerprint !== fingerprint) {
+            attempt = {fingerprint, key: crypto.randomUUID()};
+        }
+
+        submit.disabled = true;
+        try {
+            await request('/api/production/deliveries', {...payload, request_key: attempt.key});
+            attempt = undefined;
+            form.elements.quantity.value = '';
+        } finally {
+            submit.disabled = false;
+        }
+    });
+}
+
 run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(refresh);
@@ -96,9 +128,8 @@ run(async () => {
         });
     } else {
         options(el('assign'), 'owner', master.staff);
-        options(el('deliver'), 'site', master.sites, 'label');
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
-        bind(el('deliver'), data => request('/api/production/deliveries', {...data, job: current.id, request_key: crypto.randomUUID()}));
+        bindDelivery(el('deliver'));
     }
     await refresh();
 })();
