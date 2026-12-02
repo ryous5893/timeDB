@@ -54,6 +54,23 @@ async function showStepMachines(detailPath, job) {
 
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
+let machineStepsRequest = 0;
+async function showMachineSteps() {
+    const {machine, on} = Object.fromEntries(new FormData(el('machine-filter')));
+    const target = el('machine-step-list');
+    const requestId = ++machineStepsRequest;
+    target.replaceChildren();
+    const steps = await request('/api/production/machine-steps?' + new URLSearchParams({machine, on}));
+    if (requestId !== machineStepsRequest) return;
+    if (!steps.length) {
+        target.textContent = 'この設備・日付の工程はありません';
+        return;
+    }
+    table(target, ['作業指示', '件名', '納期', '順序', '工程', '状態'], steps.map(step =>
+        [step.number, step.title, step.due_on, step.sequence, step.process ?? '工程名なし',
+         states[step.state] ?? step.state]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related] = await Promise.all([
@@ -204,6 +221,12 @@ run(async () => {
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        const machineFilter = el('machine-filter');
+        options(machineFilter, 'machine', master.machines.map(machine =>
+            ({...machine, name: machine.location ? machine.name + '（' + machine.location + '）' : machine.name})));
+        machineFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        machineFilter.onsubmit = run(showMachineSteps);
+        if (master.machines.length) await showMachineSteps();
     }
     await refresh();
     if (sales) await refreshDraftQuotes();
