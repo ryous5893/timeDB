@@ -29,12 +29,13 @@ FROM order_lines l
 WHERE l.order_id=? ORDER BY l.id
 """
 JOB_LINES = """
-SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,
+SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,o.status AS order_status,
        COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
                  JOIN shipments s ON s.id=sl.shipment_id
                  WHERE sl.line_id=l.id AND s.job_id=jl.job_id
                    AND s.voided_at IS NULL),0) AS delivered
 FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
 
@@ -123,16 +124,27 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
-        if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
-            overdue_only = self.path.endswith('?outsourcing=overdue')
+        if url.path == '/api/production/jobs':
+            filters = parse_qs(url.query)
+            overdue_only = 'overdue' in filters.get('outsourcing', [])
+            include_cancelled = 'include' in filters.get('cancelled', [])
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id
-                                    WHERE NOT ? OR EXISTS (
+                                    WHERE (? OR j.status IS NOT 'queued' OR NOT (
+                                        EXISTS (SELECT 1 FROM job_lines WHERE job_id=j.id)
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM job_lines jl
+                                            JOIN order_lines l ON l.id=jl.line_id
+                                            JOIN orders o ON o.id=l.order_id
+                                            WHERE jl.job_id=j.id AND o.status IS NOT 'cancelled'
+                                        )
+                                    ))
+                                    AND (NOT ? OR EXISTS (
                                         SELECT 1 FROM outsourcing o
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
-                                    )
-                                    ORDER BY j.id""", (overdue_only,))
+                                    ))
+                                    ORDER BY j.id""", (include_cancelled, overdue_only))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l
@@ -164,6 +176,14 @@ class Handler(SimpleHTTPRequestHandler):
                 SELECT *, billed-paid AS outstanding
                 FROM totals ORDER BY issued_on, number
             """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
+            return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
+                                    FROM shipments s
+                                    JOIN shipment_lines sl ON sl.shipment_id=s.id
+                                    JOIN order_lines l ON l.id=sl.line_id
+                                    JOIN orders o ON o.id=l.order_id
+                                    WHERE s.job_id=? AND o.status='cancelled'
+                                    ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
@@ -419,7 +439,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {'id': existing['id']}
 
         allocation = self.query(db, """
-            SELECT jl.allocated,o.customer_id,
+            SELECT jl.allocated,o.customer_id,o.status AS order_status,
                    COALESCE((SELECT rl.quantity FROM revision_lines rl
                              JOIN approved_revisions r ON r.id=rl.revision_id
                              WHERE rl.line_id=l.id AND r.order_id=l.order_id
@@ -431,6 +451,8 @@ class Handler(SimpleHTTPRequestHandler):
         """, (job,line)).fetchone()
         if not allocation:
             raise ValueError('作業対象の明細を指定してください')
+        if allocation['order_status'] == 'cancelled':
+            raise ValueError('取消済みの受注には納品を登録できません')
         if not self.query(db, 'SELECT 1 FROM sites WHERE id=? AND customer_id=?',
                           (site, allocation['customer_id'])).fetchone():
             raise ValueError('受注の取引先に属する納品先を指定してください')

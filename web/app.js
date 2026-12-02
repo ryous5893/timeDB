@@ -125,11 +125,30 @@ async function show(row) {
         await showReturnableLines(detailPath, row);
         if (current?.id !== row.id) return;
         const form = el('deliver');
-        options(form, 'line', items, 'label');
+        const eligible = items.filter(item => item.order_status !== 'cancelled');
+        const hasCancelled = eligible.length !== items.length;
+        el('delivery-registration').hidden = hasCancelled && !eligible.length;
+        el('cancelled-order-notice').hidden = !hasCancelled;
+        options(form, 'line', eligible, 'label');
         const line = form.elements.line;
         line.onchange = () => options(form, 'site',
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
+        const history = el('cancelled-order-history');
+        history.hidden = true;
+        if (hasCancelled) {
+            const deliveries = await request(detailPath + '/cancelled-order-deliveries');
+            if (current?.id !== row.id) return;
+            const target = el('cancelled-order-deliveries');
+            if (deliveries.length) {
+                table(target, ['明細', '納品日', '追跡番号', '納品数', '状態'], deliveries.map(delivery =>
+                    [delivery.label, delivery.shipped_on, delivery.tracking, delivery.quantity,
+                        delivery.voided_at ? '出荷取消済み' : '登録済み']));
+            } else {
+                target.textContent = '納品履歴はありません';
+            }
+            history.hidden = false;
+        }
         await showStepMachines(detailPath, row);
     }
 }
@@ -196,8 +215,13 @@ function run(action) {
 
 async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
-    const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
-    if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
+    const includeCancelled = !sales && el('include-cancelled-orders').checked;
+    const filters = new URLSearchParams();
+    if (overdueOnly) filters.set('outsourcing', 'overdue');
+    if (includeCancelled) filters.set('cancelled', 'include');
+    const rows = await request(filters.size ? endpoint + '?' + filters : endpoint);
+    if (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
+        el('include-cancelled-orders').checked !== includeCancelled)) return;
     if (!sales && el('job-sort').value === 'due') {
         rows.sort((left, right) => {
             if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
@@ -213,7 +237,7 @@ async function refresh() {
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
-        else if (overdueOnly) {
+        else if (!sales) {
             current = undefined;
             el('detail').hidden = true;
         }
@@ -388,6 +412,7 @@ run(async () => {
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
         el('overdue-outsourcing').onchange = run(refresh);
+        el('include-cancelled-orders').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
         const machineFilter = el('machine-filter');
         options(machineFilter, 'machine', master.machines.map(machine =>
