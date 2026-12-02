@@ -148,6 +148,19 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     WHERE s.job_id=? ORDER BY s.sequence,r.id""", (int(match[1]),))
         url = urlsplit(self.path)
+        if url.path == '/api/production/staff-on-duty':
+            day = parse_qs(url.query).get('on', [''])[-1]
+            try:
+                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                    raise ValueError
+                date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+            except ValueError:
+                raise ValueError('日付を指定してください') from None
+            # Production staff who have a shift on the given day.
+            return self.rows(db, """SELECT s.id,s.name,sh.work_on,sh.starts_at,sh.ends_at
+                                    FROM staff_shifts sh JOIN staff s ON s.id=sh.staff_id
+                                    WHERE sh.work_on=? AND s.department='production'
+                                    ORDER BY sh.starts_at IS NULL,sh.starts_at,s.id,sh.id""", (day,))
         if url.path == '/api/production/machine-steps':
             return self.machine_steps(db, parse_qs(url.query))
         if self.path == '/api/master':

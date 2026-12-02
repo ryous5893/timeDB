@@ -38,6 +38,22 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+let staffOnDutyRequest = 0;
+async function showStaffOnDuty() {
+    const {on} = Object.fromEntries(new FormData(el('duty-filter')));
+    const target = el('duty-list');
+    const requestId = ++staffOnDutyRequest;
+    target.replaceChildren();
+    const shifts = await request('/api/production/staff-on-duty?' + new URLSearchParams({on}));
+    if (requestId !== staffOnDutyRequest) return;
+    if (!shifts.length) {
+        target.textContent = 'この日の出勤者はいません';
+        return;
+    }
+    table(target, ['担当者', '出勤日', '開始', '終了'], shifts.map(shift =>
+        [shift.name, shift.work_on, shift.starts_at, shift.ends_at]));
+}
+
 async function showOutsourcing(detailPath, job) {
     const target = el('outsourcing');
     target.replaceChildren();
@@ -1048,6 +1064,10 @@ run(async () => {
             <div id="job-due-changes"></div>
         `);
         el('overdue-outsourcing').onchange = run(refresh);
+        const dutyFilter = el('duty-filter');
+        dutyFilter.elements.on.value = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Tokyo'});
+        dutyFilter.onsubmit = run(showStaffOnDuty);
+        await showStaffOnDuty();
         el('unassigned-only').onchange = run(refresh);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>出荷の受領</h3>
