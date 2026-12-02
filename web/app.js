@@ -73,7 +73,7 @@ async function show(row) {
         const form = el('deliver');
         const eligible = items.filter(item => item.order_status !== 'cancelled');
         const hasCancelled = eligible.length !== items.length;
-        form.hidden = hasCancelled && !eligible.length;
+        el('delivery-registration').hidden = hasCancelled && !eligible.length;
         el('cancelled-order-notice').hidden = !hasCancelled;
         options(form, 'line', eligible, 'label');
         const line = form.elements.line;
