@@ -139,6 +139,20 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showOrderPayments(detailPath, row) {
+    const form = el('add-payment');
+    const target = el('payment-history');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {invoices, payments} = await request(detailPath + '/payments');
+    if (current !== row) return;
+    const eligible = invoices.filter(invoice => !['draft', 'cancelled', 'voided'].includes(invoice.status));
+    options(form, 'invoice', eligible, 'number');
+    form.querySelector('button').disabled = !eligible.length;
+    table(target, ['請求番号', '入金日', '入金額'], payments.map(payment =>
+        [payment.number, payment.paid_on, payment.amount.toLocaleString('ja-JP') + '円']));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +186,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showOrderPayments(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +444,22 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>分割入金</h3>
+            <form id="add-payment"><label>請求番号<select name="invoice" required></select></label><label>入金日<input name="paid_on" type="date" required></label><label>入金額（円）<input name="amount" type="number" required min="1" step="1"></label><button>登録</button></form>
+            <div id="payment-history"></div>
+        `);
+        const payment = el('add-payment');
+        bind(payment, async data => {
+            const button = payment.querySelector('button');
+            button.disabled = true;
+            try {
+                await request(endpoint + '/' + current.id + '/payments', data);
+                payment.reset();
+            } finally {
+                button.disabled = false;
+            }
+        });
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
