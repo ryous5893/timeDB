@@ -305,7 +305,12 @@ run(async () => {
     });
     if (sales) {
         options(el('create'), 'customer', master.customers);
-        options(el('create'), 'product', master.products);
+        const create = el('create');
+        options(create, 'product', master.products);
+        if (!master.products.length) {
+            create.elements.product.add(new Option('取り扱い中の商品がありません', ''));
+            create.querySelector('button').disabled = true;
+        }
         el('confirm').insertAdjacentHTML('afterend', `
             <div id="destination-plans" hidden><h3>納品先ごとの予定数</h3>
             <form id="destination-split">
