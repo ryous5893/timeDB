@@ -40,6 +40,16 @@ FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
 JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
+RETURN_RECORDS = """
+SELECT r.id,j.number AS job_number,s.shipped_on,t.label AS site,s.tracking,
+       l.label,r.quantity,r.reason
+FROM returns r
+JOIN shipment_lines sl ON sl.id=r.shipment_line_id
+JOIN shipments s ON s.id=sl.shipment_id
+JOIN jobs j ON j.id=s.job_id
+JOIN order_lines l ON l.id=sl.line_id
+LEFT JOIN sites t ON t.id=s.site_id
+"""
 
 class Handler(SimpleHTTPRequestHandler):
     def query(self, db, sql, params=()):
@@ -89,6 +99,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,s.voided_at,t.label AS site
                                     FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
                                     WHERE s.job_id=? ORDER BY s.shipped_on,s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
+            return self.rows(db, RETURN_RECORDS + """
+                               WHERE s.job_id=? ORDER BY s.shipped_on,s.id,sl.id,r.id
+                           """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
             return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
@@ -175,6 +189,10 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN order_lines l ON l.id=jl.line_id
                                     JOIN jobs j ON j.id=jl.job_id
                                     WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/returns', self.path):
+            return self.rows(db, RETURN_RECORDS + """
+                               WHERE l.order_id=? ORDER BY s.shipped_on,s.id,sl.id,r.id
+                           """, (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
             return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
                                     FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id

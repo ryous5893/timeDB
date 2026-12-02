@@ -141,14 +141,16 @@ async function showInventoryLots(job) {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related, lineJobs] = await Promise.all([
+    const [items, related, lineJobs, returns] = await Promise.all([
         request(detailPath),
         request(detailPath + (sales ? '/invoices' : '/sites')),
-        sales ? request(detailPath + '/line-jobs') : []
+        sales ? request(detailPath + '/line-jobs') : [],
+        request(detailPath + '/returns')
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
+    showReturns(returns);
     const jobLinks = item => {
         const jobs = lineJobs.filter(job => job.line_id === item.id);
         if (!jobs.length) return '未作成';
@@ -232,6 +234,17 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+function showReturns(returns) {
+    const target = el('returns');
+    if (!returns.length) {
+        target.textContent = '返品履歴はありません';
+        return;
+    }
+    table(target, ['返品番号', '作業指示', '出荷日', '納品先', '追跡番号', '明細', '返品数', '返品理由'],
+        returns.map(record => [record.id, record.job_number, record.shipped_on, record.site,
+            record.tracking, record.label, record.quantity, record.reason]));
 }
 
 async function showDestinationSplits(detailPath, order, items) {
@@ -447,6 +460,7 @@ run(async () => {
             <label>返品数<input name="quantity" type="number" min="1" required></label>
             <label>返品理由<input name="reason" required></label><button>登録</button></form>
             <p id="return-status" hidden>返品を登録できる出荷明細がありません。</p>
+            <h3>返品履歴</h3><div id="returns"></div>
         `);
         const returnForm = el('return-shipment');
         bind(returnForm, async data => {
