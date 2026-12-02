@@ -38,6 +38,20 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showStepMachines(detailPath, job) {
+    const target = el('step-machines');
+    target.hidden = true;
+    const steps = await request(detailPath + '/step-machines');
+    if (current?.id !== job.id) return;
+    if (steps.length) {
+        table(target, ['工程', '設備名'], steps.map(step =>
+            [step.process, step.machine ?? '未割当']));
+    } else {
+        target.textContent = '工程はありません';
+    }
+    target.hidden = false;
+}
+
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
 async function show(row) {
@@ -62,6 +76,7 @@ async function show(row) {
         line.onchange = () => options(form, 'site',
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
+        await showStepMachines(detailPath, row);
     }
 }
 
@@ -180,6 +195,11 @@ run(async () => {
             await refresh();
         });
     } else {
+        const machineHeading = document.createElement('h3');
+        machineHeading.textContent = '工程の設備';
+        const machines = document.createElement('div');
+        machines.id = 'step-machines';
+        el('lines').after(machineHeading, machines);
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));

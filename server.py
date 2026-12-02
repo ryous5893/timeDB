@@ -80,6 +80,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'error': 'DB処理に失敗しました'}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def read(self, db):
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
+            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+                                    FROM process_steps s
+                                    LEFT JOIN process_types t ON t.id=s.process_id
+                                    LEFT JOIN machines m ON m.id=s.machine_id
+                                    WHERE s.job_id=?
+                                    ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
