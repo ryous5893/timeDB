@@ -228,6 +228,12 @@ class Handler(SimpleHTTPRequestHandler):
                    (shipment,line,quantity))
         return {'id': shipment}
 
+
+def ensure_order_tag_uniqueness(db):
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_order_tags_order_label '
+               'ON order_tags(order_id,label)')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8000)
@@ -235,6 +241,9 @@ def main():
     args = parser.parse_args()
     if not DB.is_file():
         parser.error('server.py と同じフォルダに company.sqlite が必要です')
+    with closing(sqlite3.connect(DB.as_uri() + '?mode=rw', uri=True)) as db:
+        with db:
+            ensure_order_tag_uniqueness(db)
     logging.basicConfig(filename=ROOT / 'sql.log', encoding='utf-8', level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s')
     handler = partial(Handler, directory=str(ROOT / 'web'))
