@@ -94,6 +94,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        if self.path == '/api/sales/draft-quotes':
+            return self.draft_quotes(db)
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
@@ -122,6 +124,31 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
+
+    def draft_quotes(self, db):
+        rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
+                                        l.id AS line_id,p.name AS product,l.quantity,l.unit_price,
+                                        l.quantity*l.unit_price AS amount
+                                 FROM quotes q
+                                 LEFT JOIN customers c ON c.id=q.customer_id
+                                 LEFT JOIN quote_lines l ON l.quote_id=q.id
+                                 LEFT JOIN products p ON p.id=l.product_id
+                                 WHERE q.status='draft'
+                                 ORDER BY q.number,q.id,l.id""")
+        quotes = {}
+        for row in rows:
+            if row['id'] not in quotes:
+                quotes[row['id']] = {
+                    key: row[key] for key in ('id', 'number', 'title', 'expires_on', 'customer')
+                } | {'lines': []}
+            if row['line_id'] is not None:
+                quotes[row['id']]['lines'].append({
+                    key: row[key] for key in ('product', 'quantity', 'unit_price', 'amount')
+                })
+        for quote in quotes.values():
+            amounts = [line['amount'] for line in quote['lines']]
+            quote['total'] = None if None in amounts else sum(amounts)
+        return list(quotes.values())
 
     def create_order(self, db, data):
         title = str(data.get('title', ''))

@@ -85,6 +85,31 @@ async function refresh() {
     }
 }
 
+async function refreshDraftQuotes() {
+    const quotes = await request('/api/sales/draft-quotes');
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    el('quote-detail').hidden = true;
+    if (!quotes.length) {
+        el('quote-list').textContent = '下書き見積はありません';
+        return;
+    }
+    table(el('quote-list'), ['見積番号', '件名', '取引先', '有効期限', '見積合計', '明細'], quotes.map(quote => {
+        const button = document.createElement('button');
+        button.textContent = '開く';
+        button.onclick = () => {
+            el('quote-title').textContent = quote.number + ' ' + quote.title;
+            if (quote.lines.length) {
+                table(el('quote-lines'), ['商品', '数量', '単価', '小計'], quote.lines.map(line =>
+                    [line.product, line.quantity, yen(line.unit_price), yen(line.amount)]));
+            } else {
+                el('quote-lines').textContent = '明細はありません';
+            }
+            el('quote-detail').hidden = false;
+        };
+        return [quote.number, quote.title, quote.customer, quote.expires_on, yen(quote.total), button];
+    }));
+}
+
 function bind(form, action) {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
@@ -117,7 +142,10 @@ function bindDelivery(form) {
 
 run(async () => {
     master = await request('/api/master');
-    el('refresh').onclick = run(refresh);
+    el('refresh').onclick = run(async () => {
+        await refresh();
+        if (sales) await refreshDraftQuotes();
+    });
     if (sales) {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
@@ -132,4 +160,5 @@ run(async () => {
         bindDelivery(el('deliver'));
     }
     await refresh();
+    if (sales) await refreshDraftQuotes();
 })();
