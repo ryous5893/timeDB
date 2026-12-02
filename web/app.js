@@ -301,6 +301,8 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showInvoiceLines(detailPath, row);
+        if (current !== row) return;
+        await showOrderPayments(detailPath, row);
         if (current?.id !== row.id) return;
         if (current !== row) return;
         await showOrderNoteEntry(detailPath, row);
@@ -660,6 +662,20 @@ async function refreshDraftQuotes() {
     }));
 }
 
+async function showOrderPayments(detailPath, row) {
+    const form = el('add-payment');
+    const target = el('payment-history');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const {invoices, payments} = await request(detailPath + '/payments');
+    if (current !== row) return;
+    const eligible = invoices.filter(invoice => !['draft', 'cancelled', 'voided'].includes(invoice.status));
+    options(form, 'invoice', eligible, 'number');
+    form.querySelector('button').disabled = !eligible.length;
+    table(target, ['請求番号', '入金日', '入金額'], payments.map(payment =>
+        [payment.number, payment.paid_on, payment.amount.toLocaleString('ja-JP') + '円']));
+}
+
 function bind(form, action) {
     form.onsubmit = run(async () => {
         const data = Object.fromEntries(new FormData(form));
@@ -776,6 +792,22 @@ run(async () => {
             addArtworkReview.reset();
         });
         bind(el('destination-split'), data => request(endpoint + '/' + current.id + '/destination-splits', data));
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>分割入金</h3>
+            <form id="add-payment"><label>請求番号<select name="invoice" required></select></label><label>入金日<input name="paid_on" type="date" required></label><label>入金額（円）<input name="amount" type="number" required min="1" step="1"></label><button>登録</button></form>
+            <div id="payment-history"></div>
+        `);
+        const payment = el('add-payment');
+        bind(payment, async data => {
+            const button = payment.querySelector('button');
+            button.disabled = true;
+            try {
+                await request(endpoint + '/' + current.id + '/payments', data);
+                payment.reset();
+            } finally {
+                button.disabled = false;
+            }
+        });
         const invoiceHeading = document.createElement('h3');
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');

@@ -230,6 +230,8 @@ class Handler(SimpleHTTPRequestHandler):
                 SELECT *, billed-paid AS outstanding
                 FROM totals ORDER BY issued_on, number
             """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/payments', self.path):
+            return self.order_payments(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoice-lines', self.path):
             return self.rows(db, """SELECT i.number,l.label,il.quantity,il.amount
                                     FROM invoice_lines il
@@ -307,6 +309,8 @@ class Handler(SimpleHTTPRequestHandler):
         data = json.loads(self.rfile.read(size) or b'{}')
         if not isinstance(data, dict):
             raise ValueError('入力形式が不正です')
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/payments', self.path):
+            return self.add_payment(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.save_destination_split(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/customers/(\d+)/contacts', self.path):
@@ -624,6 +628,45 @@ class Handler(SimpleHTTPRequestHandler):
                    (revision, line, quantity))
         self.query(db, 'INSERT INTO order_events(order_id,state) VALUES(?,?)', (order,'draft'))
         return {'id': order, 'number': number}
+
+    def order_payments(self, db, order):
+        invoices = self.rows(db, """SELECT id,number,status FROM invoices WHERE order_id=? ORDER BY id""", (order,))
+        payments = self.rows(db, """SELECT p.paid_on,p.amount,i.number FROM payments p
+                                    JOIN invoices i ON i.id=p.invoice_id
+                                    WHERE i.order_id=? ORDER BY p.paid_on,p.id""", (order,))
+        return {'invoices': invoices, 'payments': payments}
+
+    def add_payment(self, db, order, data):
+        invoice = int(data.get('invoice', 0))
+        amount = data.get('amount')
+        if type(amount) is not int and not (isinstance(amount, str) and re.fullmatch(r'[0-9]+', amount)):
+            raise ValueError('入金額は1以上の整数で入力してください')
+        amount = int(amount)
+        if not 1 <= amount <= 2**63-1:
+            raise ValueError('入金額は1以上の整数で入力してください')
+        paid_on = data.get('paid_on')
+        if not isinstance(paid_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', paid_on):
+            raise ValueError('入金日を入力してください')
+        try:
+            date.fromisoformat(paid_on)
+        except ValueError:
+            raise ValueError('入金日を入力してください') from None
+        db.execute('BEGIN IMMEDIATE')
+        detail = self.query(db, """
+            SELECT i.status,
+                   COALESCE((SELECT SUM(l.amount) FROM invoice_lines l WHERE l.invoice_id=i.id),0) AS billed,
+                   COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS paid
+            FROM invoices i WHERE i.id=? AND i.order_id=?
+        """, (invoice,order)).fetchone()
+        if not detail:
+            raise LookupError('この受注の請求が見つかりません')
+        if detail['status'] in ('draft', 'cancelled', 'voided'):
+            raise ValueError('発行済みの請求を選択してください')
+        if amount > detail['billed'] - detail['paid']:
+            raise ValueError('入金額が未入金額を超えています')
+        payment = self.query(db, 'INSERT INTO payments(invoice_id,paid_on,amount) VALUES(?,?,?)',
+                             (invoice,paid_on,amount)).lastrowid
+        return {'id': payment}
 
     def confirm_order(self, db, order_id):
         order = self.query(db, 'SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
