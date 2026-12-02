@@ -94,9 +94,15 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
-        if self.path == '/api/sales/orders':
+        if self.path in ('/api/sales/orders', '/api/sales/orders?tags=present'):
+            tagged_only = self.path.endswith('?tags=present')
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
-                                    JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
+                                    JOIN customers c ON c.id=o.customer_id
+                                    WHERE NOT ? OR EXISTS (
+                                        SELECT 1 FROM order_tags t WHERE t.order_id=o.id
+                                          AND TRIM(t.label) <> ''
+                                    )
+                                    ORDER BY o.number""", (tagged_only,))
         if self.path == '/api/production/jobs':
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")

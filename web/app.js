@@ -72,7 +72,10 @@ function run(action) {
 }
 
 async function refresh() {
-    const rows = await request(endpoint);
+    const tagFilter = el('tagged-orders');
+    const taggedOnly = tagFilter?.checked;
+    const rows = await request(taggedOnly ? endpoint + '?tags=present' : endpoint);
+    if (tagFilter?.checked !== taggedOnly) return;
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -82,6 +85,10 @@ async function refresh() {
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
+        else if (taggedOnly) {
+            current = undefined;
+            el('detail').hidden = true;
+        }
     }
 }
 
@@ -120,6 +127,15 @@ run(async () => {
     el('refresh').onclick = run(refresh);
     if (sales) {
         options(el('create'), 'customer', master.customers);
+        const tagLabel = document.createElement('label');
+        const tagFilter = document.createElement('input');
+        tagFilter.type = 'checkbox';
+        tagFilter.id = 'tagged-orders';
+        tagFilter.onchange = run(refresh);
+        const tagCaption = document.createElement('span');
+        tagCaption.append(tagFilter, ' タグ付き案件のみ');
+        tagLabel.append(tagCaption);
+        el('list').before(tagLabel);
         options(el('create'), 'product', master.products);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
