@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import date
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 
@@ -27,12 +29,13 @@ FROM order_lines l
 WHERE l.order_id=? ORDER BY l.id
 """
 JOB_LINES = """
-SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,
+SELECT l.id,l.label,l.order_id,jl.allocated AS quantity,o.status AS order_status,
        COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
                  JOIN shipments s ON s.id=sl.shipment_id
                  WHERE sl.line_id=l.id AND s.job_id=jl.job_id
                    AND s.voided_at IS NULL),0) AS delivered
 FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
+JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
 
@@ -86,20 +89,39 @@ class Handler(SimpleHTTPRequestHandler):
                                     FROM outsourcing o LEFT JOIN vendors v ON v.id=o.vendor_id
                                     WHERE o.job_id=?
                                     ORDER BY o.promised_on IS NULL,o.promised_on,o.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/shipments', self.path):
+            return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,s.voided_at,t.label AS site
+                                    FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
+                                    WHERE s.job_id=? ORDER BY s.shipped_on,s.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
-            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+            return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        url = urlsplit(self.path)
+        if url.path == '/api/production/machine-steps':
+            return self.machine_steps(db, parse_qs(url.query))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
-                'products': self.rows(db, 'SELECT id,name FROM products ORDER BY id'),
-                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' ORDER BY id"),
+                'products': self.rows(db, 'SELECT id,name FROM products WHERE active=1 ORDER BY id'),
+                'staff': self.rows(db, "SELECT id,name FROM staff WHERE department='production' AND active=1 ORDER BY id"),
                 'sites': self.rows(db, 'SELECT id,customer_id,label FROM sites ORDER BY id'),
+                'machines': self.rows(db, 'SELECT id,name,location FROM machines ORDER BY id'),
             }
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returnable-lines', self.path):
+            return self.rows(db, """
+                SELECT sl.id,l.label,s.tracking,s.shipped_on,t.label AS site,
+                       sl.quantity-COALESCE((SELECT SUM(r.quantity) FROM returns r
+                                             WHERE r.shipment_line_id=sl.id),0) AS remaining
+                FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+                JOIN order_lines l ON l.id=sl.line_id
+                LEFT JOIN sites t ON t.id=s.site_id
+                WHERE s.job_id=? AND s.voided_at IS NULL
+                ORDER BY s.shipped_on,s.id,sl.id
+            """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/sites', self.path):
             return self.rows(db, """SELECT jl.line_id,s.id,s.label
                                     FROM job_lines jl
@@ -112,18 +134,47 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
-        if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
-            overdue_only = self.path.endswith('?outsourcing=overdue')
+        if url.path == '/api/production/jobs':
+            filters = parse_qs(url.query)
+            overdue_only = 'overdue' in filters.get('outsourcing', [])
+            include_cancelled = 'include' in filters.get('cancelled', [])
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
                                     LEFT JOIN staff s ON s.id=j.owner_id
-                                    WHERE NOT ? OR EXISTS (
+                                    WHERE (? OR j.status IS NOT 'queued' OR NOT (
+                                        EXISTS (SELECT 1 FROM job_lines WHERE job_id=j.id)
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM job_lines jl
+                                            JOIN order_lines l ON l.id=jl.line_id
+                                            JOIN orders o ON o.id=l.order_id
+                                            WHERE jl.job_id=j.id AND o.status IS NOT 'cancelled'
+                                        )
+                                    ))
+                                    AND (NOT ? OR EXISTS (
                                         SELECT 1 FROM outsourcing o
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
-                                    )
-                                    ORDER BY j.id""", (overdue_only,))
+                                    ))
+                                    ORDER BY j.id""", (include_cancelled, overdue_only))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
+            return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
+                                    FROM order_lines l
+                                    JOIN orders o ON o.id=l.order_id
+                                    JOIN sites s ON s.customer_id=o.customer_id
+                                    LEFT JOIN destination_splits d ON d.line_id=l.id AND d.site_id=s.id
+                                    WHERE o.id=? ORDER BY l.id,s.id,d.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
+            return self.rows(db, """SELECT jl.line_id,j.id AS job_id,j.number
+                                    FROM job_lines jl
+                                    JOIN order_lines l ON l.id=jl.line_id
+                                    JOIN jobs j ON j.id=jl.job_id
+                                    WHERE l.order_id=? ORDER BY jl.line_id,j.number""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
+            return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
+                                    FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
+                                    WHERE t.order_id=? AND (t.closed_on IS NULL OR t.closed_on='')
+                                    ORDER BY t.due_on IS NULL,t.due_on,t.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
             return self.rows(db, """
                 WITH totals AS (
@@ -135,9 +186,41 @@ class Handler(SimpleHTTPRequestHandler):
                 SELECT *, billed-paid AS outstanding
                 FROM totals ORDER BY issued_on, number
             """, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
+            return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
+                                    FROM shipments s
+                                    JOIN shipment_lines sl ON sl.shipment_id=s.id
+                                    JOIN order_lines l ON l.id=sl.line_id
+                                    JOIN orders o ON o.id=l.order_id
+                                    WHERE s.job_id=? AND o.status='cancelled'
+                                    ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
+
+    def machine_steps(self, db, params):
+        machine = params.get('machine', [''])[-1]
+        day = params.get('on', [''])[-1]
+        if not (machine.isascii() and machine.isdigit()):
+            raise ValueError('設備を指定してください')
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                raise ValueError
+            date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+        except ValueError:
+            raise ValueError('日付を指定してください') from None
+        if not self.query(db, 'SELECT 1 FROM machines WHERE id=?', (int(machine),)).fetchone():
+            raise LookupError('設備が見つかりません')
+        # process_steps has no scheduled date of its own, so the day is matched
+        # against the due date of the job the step belongs to.
+        return self.rows(db, """SELECT j.id AS job_id,j.number,j.title,j.due_on,
+                                       s.sequence,t.name AS process,s.state
+                                FROM process_steps s
+                                JOIN jobs j ON j.id=s.job_id
+                                LEFT JOIN process_types t ON t.id=s.process_id
+                                WHERE s.machine_id=? AND j.due_on=?
+                                ORDER BY j.number,s.sequence IS NULL,s.sequence,s.id""",
+                         (int(machine), day))
 
     def write(self, db):
         size = int(self.headers.get('Content-Length', '0'))
@@ -146,15 +229,72 @@ class Handler(SimpleHTTPRequestHandler):
         data = json.loads(self.rfile.read(size) or b'{}')
         if not isinstance(data, dict):
             raise ValueError('入力形式が不正です')
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
+            return self.save_destination_split(db, int(match[1]), data)
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/returns', self.path):
+            return self.create_return(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
+            return self.void_shipment(db, int(match[1]))
+        if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
+            return self.extend_quote(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
+
+    def extend_quote(self, db, quote_id, data):
+        expires_on = data.get('expires_on')
+        if not isinstance(expires_on, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', expires_on):
+            raise ValueError('新しい有効期限を日付で指定してください')
+        try:
+            date.fromisoformat(expires_on)
+        except ValueError:
+            raise ValueError('新しい有効期限を日付で指定してください') from None
+        quote = self.query(db, 'SELECT id,number,expires_on,status FROM quotes WHERE id=?',
+                           (quote_id,)).fetchone()
+        if not quote:
+            raise LookupError('見積が見つかりません')
+        if quote['status'] != 'draft':
+            raise ValueError('有効期限を延長できるのは下書きの見積だけです')
+        if quote['expires_on'] and expires_on <= quote['expires_on']:
+            raise ValueError('新しい有効期限は現在の有効期限より後の日付を指定してください')
+        # Only the expiry changes; the quote number and lines stay as they are.
+        self.query(db, 'UPDATE quotes SET expires_on=? WHERE id=?', (expires_on, quote_id))
+        return {'id': quote_id, 'number': quote['number'], 'expires_on': expires_on}
+
+    def create_return(self, db, job, data):
+        shipment_line = int(data.get('shipment_line', 0))
+        quantity = data.get('quantity')
+        if type(quantity) is not int and not (
+                isinstance(quantity, str) and re.fullmatch(r'[0-9]+', quantity)):
+            raise ValueError('返品数は1以上の整数を指定してください')
+        quantity = int(quantity)
+        if not 1 <= quantity <= 2**63-1:
+            raise ValueError('返品数は1以上の有効な整数を指定してください')
+        reason = data.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('返品理由を入力してください')
+        db.execute('BEGIN IMMEDIATE')
+        detail = self.query(db, """
+            SELECT s.voided_at,sl.quantity,
+                   COALESCE((SELECT SUM(r.quantity) FROM returns r WHERE r.shipment_line_id=sl.id),0) AS returned
+            FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id
+            WHERE sl.id=? AND s.job_id=?
+        """, (shipment_line, job)).fetchone()
+        if not detail:
+            raise LookupError('この作業の出荷明細が見つかりません')
+        if detail['voided_at'] is not None:
+            raise ValueError('取消済みの出荷には返品を登録できません')
+        if detail['returned'] + quantity > detail['quantity']:
+            raise ValueError('返品数が出荷実績から既返品数を引いた残数を超えています')
+        returned = self.query(db, 'INSERT INTO returns(shipment_line_id,quantity,reason) VALUES(?,?,?)',
+                              (shipment_line, quantity, reason.strip())).lastrowid
+        return {'id': returned}
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
@@ -181,13 +321,66 @@ class Handler(SimpleHTTPRequestHandler):
             quote['total'] = None if None in amounts else sum(amounts)
         return list(quotes.values())
 
+    def save_destination_split(self, db, order, data):
+        line = int(data.get('line', 0))
+        site = int(data.get('site', 0))
+        quantity = data.get('quantity')
+        if type(quantity) is not int and not (
+                isinstance(quantity, str) and re.fullmatch(r'[0-9]+', quantity)):
+            raise ValueError('予定数は0以上の整数を指定してください')
+        quantity = int(quantity)
+        if not 0 <= quantity <= 2**63-1:
+            raise ValueError('予定数は0以上の有効な整数を指定してください')
+        db.execute('BEGIN IMMEDIATE')
+        details = self.query(db, """
+            SELECT o.status, o.customer_id,
+                   COALESCE((SELECT rl.quantity FROM revision_lines rl
+                             JOIN approved_revisions r ON r.id=rl.revision_id
+                             WHERE rl.line_id=l.id AND r.order_id=o.id
+                             ORDER BY r.version DESC LIMIT 1),l.quantity) AS confirmed
+            FROM orders o JOIN order_lines l ON l.order_id=o.id
+            WHERE o.id=? AND l.id=?
+        """, (order, line)).fetchone()
+        if not details:
+            raise LookupError('受注明細が見つかりません')
+        if details['status'] != 'confirmed':
+            raise ValueError('納品予定数を変更できるのは確定済みの受注だけです')
+        if not self.query(db, 'SELECT 1 FROM sites WHERE id=? AND customer_id=?',
+                          (site, details['customer_id'])).fetchone():
+            raise ValueError('受注の取引先に属する納品先を選択してください')
+        splits = self.rows(db, 'SELECT id,site_id,quantity FROM destination_splits WHERE line_id=?', (line,))
+        selected = [split for split in splits if split['site_id'] == site]
+        if len(selected) > 1:
+            raise ValueError('この納品先には複数の予定が登録されています')
+        other_total = sum(split['quantity'] or 0 for split in splits if split['site_id'] != site)
+        if other_total + quantity > details['confirmed']:
+            raise ValueError('納品先ごとの予定数の合計が受注確定数を超えています')
+        if selected:
+            split = selected[0]['id']
+            self.query(db, 'UPDATE destination_splits SET quantity=? WHERE id=?', (quantity, split))
+        else:
+            split = self.query(db, 'INSERT INTO destination_splits(line_id,site_id,quantity) VALUES(?,?,?)',
+                               (line, site, quantity)).lastrowid
+        return {'id': split}
+
     def create_order(self, db, data):
         title = str(data.get('title', ''))
         if not title.strip():
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
-        quantity = int(data.get('quantity', 0))
+        raw_quantity = data.get('quantity')
+        if isinstance(raw_quantity, str):
+            try:
+                raw_quantity = int(raw_quantity)
+            except ValueError:
+                raw_quantity = None
+        if type(raw_quantity) is not int or not 0 < raw_quantity <= 2**63 - 1:
+            raise ValueError('数量は1以上の整数で入力してください')
+        quantity = raw_quantity
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, 'SELECT 1 FROM products WHERE id=? AND active=1', (product,)).fetchone():
+            raise ValueError('現在取り扱っている商品を選択してください')
         site = self.query(db, 'SELECT id FROM sites WHERE customer_id=? ORDER BY id LIMIT 1', (customer,)).fetchone()
         if not site:
             raise ValueError('取引先の納品先がありません')
@@ -221,9 +414,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
-        updated = self.query(db, "UPDATE jobs SET owner_id=?,status='in_progress' WHERE id=?", (owner,job))
+        updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
+                                    WHERE id=? AND EXISTS (
+                                        SELECT 1 FROM staff
+                                        WHERE id=? AND department='production' AND active=1
+                                    )""", (owner, job, owner))
         if not updated.rowcount:
-            raise LookupError('作業指示が見つかりません')
+            if not self.query(db, 'SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
+                raise LookupError('作業指示が見つかりません')
+            raise ValueError('在籍中の制作担当者を選択してください')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
 
@@ -252,7 +451,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {'id': existing['id']}
 
         allocation = self.query(db, """
-            SELECT jl.allocated,o.customer_id,
+            SELECT jl.allocated,o.customer_id,o.status AS order_status,
                    COALESCE((SELECT rl.quantity FROM revision_lines rl
                              JOIN approved_revisions r ON r.id=rl.revision_id
                              WHERE rl.line_id=l.id AND r.order_id=l.order_id
@@ -264,6 +463,8 @@ class Handler(SimpleHTTPRequestHandler):
         """, (job,line)).fetchone()
         if not allocation:
             raise ValueError('作業対象の明細を指定してください')
+        if allocation['order_status'] == 'cancelled':
+            raise ValueError('取消済みの受注には納品を登録できません')
         if not self.query(db, 'SELECT 1 FROM sites WHERE id=? AND customer_id=?',
                           (site, allocation['customer_id'])).fetchone():
             raise ValueError('受注の取引先に属する納品先を指定してください')
@@ -285,6 +486,18 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+    def void_shipment(self, db, shipment):
+        updated = self.query(db, """UPDATE shipments SET voided_at=CURRENT_TIMESTAMP
+                                    WHERE id=? AND voided_at IS NULL""", (shipment,))
+        if not updated.rowcount:
+            if not self.query(db, 'SELECT 1 FROM shipments WHERE id=?', (shipment,)).fetchone():
+                raise LookupError('出荷が見つかりません')
+            raise ValueError('この出荷はすでに取り消されています')
+        self.query(db, """INSERT INTO shipment_events(shipment_id,event,occurred_on)
+                          SELECT id,'voided',voided_at FROM shipments WHERE id=?""", (shipment,))
+        return {'id': shipment}
+
 
 def main():
     parser = argparse.ArgumentParser()
