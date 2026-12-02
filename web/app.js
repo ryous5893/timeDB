@@ -38,6 +38,35 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showShipmentCancellations(detailPath, job) {
+    const target = el('shipment-cancellations');
+    target.replaceChildren();
+    const shipments = await request(detailPath + '/shipments');
+    if (current?.id !== job.id) return;
+    if (!shipments.length) {
+        target.textContent = '出荷履歴はありません';
+        return;
+    }
+    table(target, ['納品日', '納品先', '追跡番号', '状態', '操作'], shipments.map(shipment => {
+        const button = document.createElement('button');
+        button.textContent = '出荷を取り消す';
+        button.disabled = shipment.voided_at !== null;
+        button.onclick = run(async () => {
+            if (!window.confirm('この出荷を取り消しますか？')) return;
+            button.disabled = true;
+            try {
+                await request('/api/production/shipments/' + shipment.id + '/void', {});
+                el('message').textContent = '出荷を取り消しました';
+                await refresh();
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
+        });
+        return [shipment.shipped_on, shipment.site, shipment.tracking,
+            shipment.voided_at ?? '出荷済み', shipment.voided_at ? '取消済み' : button];
+    }));
+}
+
 async function showStepMachines(detailPath, job) {
     const target = el('step-machines');
     target.hidden = true;
@@ -77,6 +106,7 @@ async function show(row) {
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
         await showStepMachines(detailPath, row);
+        if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
 }
 
@@ -203,6 +233,7 @@ run(async () => {
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
+        el('deliver').insertAdjacentHTML('afterend', '<h3>出荷取消</h3><div id="shipment-cancellations"></div>');
         el('overdue-outsourcing').onchange = run(refresh);
     }
     await refresh();
