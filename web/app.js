@@ -288,11 +288,12 @@ async function showStepRuns(detailPath, row) {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related, sitePlans, lineJobs, returns] = await Promise.all([
+    const [items, related, sitePlans, lineJobs, notes, returns] = await Promise.all([
         request(detailPath),
         request(detailPath + (sales ? '/invoices' : '/sites')),
         request(detailPath + '/site-plans'),
         sales ? request(detailPath + '/line-jobs') : [],
+        sales ? request(detailPath + '/notes') : [],
         request(detailPath + '/returns')
     ]);
     current = row;
@@ -332,6 +333,13 @@ async function show(row) {
         if (current !== row) return;
         await showOrderStatusHistory(detailPath, row);
         showInvoices(related);
+        const target = el('order-notes');
+        if (notes.length) {
+            table(target, ['記録日時', '担当者', 'メモ'], notes.map(note =>
+                [note.recorded_on, note.author, note.body]));
+        } else {
+            target.textContent = 'メモはありません';
+        }
         await showInvoiceLines(detailPath, row);
         if (current !== row) return;
         await showOrderPayments(detailPath, row);
@@ -856,6 +864,11 @@ run(async () => {
     revisionQuantities.id = 'revision-quantities';
     el('lines').after(revisionHeading, revisionQuantities);
     if (sales) {
+        const notesHeading = document.createElement('h3');
+        notesHeading.textContent = '案件メモ';
+        const notes = document.createElement('div');
+        notes.id = 'order-notes';
+        el('lines').after(notesHeading, notes);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>入稿ファイルの登録</h3>
             <form id="add-artwork-file"><label>受注明細<select name="line" required></select></label><label>ファイル名<input name="filename" type="text" required></label><label>版<input name="version_label" type="text" required></label><button>登録</button></form>
