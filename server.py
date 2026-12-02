@@ -201,6 +201,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY s.shipped_on,s.id,sl.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/status-history', self.path):
+            return self.order_status_history(db, int(match[1]))
         raise LookupError('APIが見つかりません')
 
     def machine_steps(self, db, params):
@@ -304,6 +306,10 @@ class Handler(SimpleHTTPRequestHandler):
         returned = self.query(db, 'INSERT INTO returns(shipment_line_id,quantity,reason) VALUES(?,?,?)',
                               (shipment_line, quantity, reason.strip())).lastrowid
         return {'id': returned}
+
+    def order_status_history(self, db, order):
+        return self.rows(db, """SELECT state,created_at FROM order_events WHERE order_id=?
+                                ORDER BY created_at,id""", (order,))
 
     def draft_quotes(self, db):
         rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,

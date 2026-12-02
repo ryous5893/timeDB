@@ -139,6 +139,19 @@ async function showInventoryLots(job) {
     form.querySelector('button').disabled = !lots.length;
 }
 
+async function showOrderStatusHistory(detailPath, row) {
+    const target = el('order-status-history');
+    target.replaceChildren();
+    const history = await request(detailPath + '/status-history');
+    if (current !== row) return;
+    if (!history.length) {
+        target.textContent = '受注状態の履歴はありません';
+        return;
+    }
+    table(target, ['日時（UTC）', '状態'], history.map(event =>
+        [event.created_at, states[event.state] ?? event.state]));
+}
+
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
     const [items, related, lineJobs] = await Promise.all([
@@ -172,6 +185,7 @@ async function show(row) {
         if (current?.id !== row.id) return;
         showInvoices(related);
         await showTasks(detailPath, row);
+        if (current === row) await showOrderStatusHistory(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -429,6 +443,10 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>受注の状態履歴</h3>
+            <div id="order-status-history"></div>
+        `);
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
