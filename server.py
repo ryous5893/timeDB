@@ -97,9 +97,16 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
-        if self.path == '/api/production/jobs':
+        if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
+            overdue_only = self.path.endswith('?outsourcing=overdue')
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
-                                    LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
+                                    LEFT JOIN staff s ON s.id=j.owner_id
+                                    WHERE NOT ? OR EXISTS (
+                                        SELECT 1 FROM outsourcing o
+                                        WHERE o.job_id=j.id AND o.state='sent'
+                                          AND date(o.promised_on) < date('now','+9 hours')
+                                    )
+                                    ORDER BY j.id""", (overdue_only,))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
