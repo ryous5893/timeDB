@@ -626,13 +626,15 @@ async function refresh() {
             return left.due_on.localeCompare(right.due_on);
         });
     }
-    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
+    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
+    table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期',...(sales ? ['見込金額'] : []),'詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
         button.onclick = run(() => show(row));
         const status = states[row.status] ?? row.status;
         return [row.number, row.title, sales ? row.customer : row.owner,
-            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on, button];
+            row.due_change_pending ? status + '・納期変更確認待ち' : status, row.due_on,
+            ...(sales ? [yen(row.expected_amount)] : []), button];
     }));
     if (current) {
         const updated = rows.find(row => row.id === current.id);
