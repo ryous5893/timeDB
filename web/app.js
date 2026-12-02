@@ -38,6 +38,21 @@ function table(target, headers, rows) {
     target.replaceChildren(node);
 }
 
+async function showOutsourcing(detailPath, job) {
+    const target = el('outsourcing');
+    target.replaceChildren();
+    const orders = await request(detailPath + '/outsourcing');
+    if (current?.id !== job.id) return;
+    if (!orders.length) {
+        target.textContent = '外注はありません';
+        return;
+    }
+    const outsourcingStates = {sent: '外注中', returned: '返却済み'};
+    table(target, ['外注先', '外注内容', '外注番号', '発注日', '戻り予定日', '状態'], orders.map(order =>
+        [order.vendor, order.service, order.reference, order.ordered_on, order.promised_on,
+         outsourcingStates[order.state] ?? order.state]));
+}
+
 async function showShipmentReceipts(detailPath, row) {
     const form = el('shipment-receipt');
     const target = el('shipment-receipts');
@@ -377,6 +392,7 @@ async function show(row) {
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
+        await showOutsourcing(detailPath, row);
         if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
         if (current !== row) return;
@@ -918,6 +934,11 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        const outsourcingHeading = document.createElement('h3');
+        outsourcingHeading.textContent = '外注先と戻り予定日';
+        const outsourcing = document.createElement('div');
+        outsourcing.id = 'outsourcing';
+        machines.after(outsourcingHeading, outsourcing);
         el('assign').insertAdjacentHTML('beforebegin', `
             <h3>返品登録</h3>
             <form id="return-shipment"><label>出荷明細<select name="shipment_line" required></select></label>
