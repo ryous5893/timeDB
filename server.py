@@ -104,6 +104,17 @@ class Handler(SimpleHTTPRequestHandler):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/good-count-runs', self.path):
+            return self.rows(db, """SELECT s.id AS step_id,s.sequence,t.name AS process,
+                                           r.id,r.started_on,r.ended_on,r.good_count
+                                    FROM process_steps s
+                                    JOIN step_runs r ON r.step_id=s.id
+                                    LEFT JOIN process_types t ON t.id=s.process_id
+                                    WHERE s.job_id=? AND r.good_count IS NOT NULL
+                                      AND (SELECT q.outcome FROM quality_checks q WHERE q.run_id=r.id
+                                           ORDER BY q.id DESC LIMIT 1)='passed'
+                                    ORDER BY s.sequence IS NULL,s.sequence,s.id,r.started_on,r.id""",
+                             (int(match[1]),))
         raise LookupError('APIが見つかりません')
 
     def write(self, db):

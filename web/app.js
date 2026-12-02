@@ -60,6 +60,7 @@ async function show(row) {
             sites.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
     }
+    if (!sales) await showGoodCountRuns(detailPath, row);
 }
 
 function run(action) {
@@ -92,6 +93,33 @@ function bind(form, action) {
         el('message').textContent = '登録しました';
         await refresh();
     });
+}
+
+async function showGoodCountRuns(detailPath, job) {
+    const target = el('good-count-runs');
+    target.replaceChildren();
+    const runs = await request(detailPath + '/good-count-runs');
+    if (current?.id !== job.id) return;
+    if (!runs.length) {
+        target.textContent = '集計に採用した実績はありません';
+        return;
+    }
+    const byStep = new Map();
+    for (const run of runs) {
+        if (!byStep.has(run.step_id)) byStep.set(run.step_id, []);
+        byStep.get(run.step_id).push(run);
+    }
+    for (const stepRuns of byStep.values()) {
+        const {process, sequence} = stepRuns[0];
+        const sum = stepRuns.reduce((total, run) => total + run.good_count, 0);
+        const heading = document.createElement('h4');
+        const name = process ?? '工程名なし';
+        heading.textContent = (sequence == null ? name : sequence + ' ' + name) + '（良品数合計 ' + sum + '）';
+        const lines = document.createElement('div');
+        table(lines, ['実績番号', '開始', '終了', '良品数'], stepRuns.map(run =>
+            [run.id, run.started_on, run.ended_on, run.good_count]));
+        target.append(heading, lines);
+    }
 }
 
 function bindDelivery(form) {
@@ -130,6 +158,11 @@ run(async () => {
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
+        const runsHeading = document.createElement('h3');
+        runsHeading.textContent = '良品数の集計に採用した実績';
+        const runs = document.createElement('div');
+        runs.id = 'good-count-runs';
+        el('deliver').after(runsHeading, runs);
     }
     await refresh();
 })();
