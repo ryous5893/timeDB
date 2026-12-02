@@ -1,6 +1,5 @@
 from contextlib import closing
-from datetime import datetime
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -149,6 +148,19 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN process_types t ON t.id=s.process_id
                                     WHERE s.job_id=? ORDER BY s.sequence,r.id""", (int(match[1]),))
         url = urlsplit(self.path)
+        if url.path == '/api/production/staff-on-duty':
+            day = parse_qs(url.query).get('on', [''])[-1]
+            try:
+                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                    raise ValueError
+                date.fromisoformat(day)  # rejects impossible dates such as 2026-02-30
+            except ValueError:
+                raise ValueError('日付を指定してください') from None
+            # Production staff who have a shift on the given day.
+            return self.rows(db, """SELECT s.id,s.name,sh.work_on,sh.starts_at,sh.ends_at
+                                    FROM staff_shifts sh JOIN staff s ON s.id=sh.staff_id
+                                    WHERE sh.work_on=? AND s.department='production'
+                                    ORDER BY sh.starts_at IS NULL,sh.starts_at,s.id,sh.id""", (day,))
         if url.path == '/api/production/machine-steps':
             return self.machine_steps(db, parse_qs(url.query))
         if self.path == '/api/master':
@@ -183,6 +195,14 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)', self.path):
+            customer = self.query(db, 'SELECT id,name,code FROM customers WHERE id=?',
+                                  (int(match[1]),)).fetchone()
+            if not customer:
+                raise LookupError('取引先が見つかりません')
+            contacts = self.rows(db, """SELECT name,email,role FROM customer_contacts
+                                        WHERE customer_id=? ORDER BY id""", (customer['id'],))
+            return dict(customer) | {'contacts': contacts}
         if url.path == '/api/sales/urgent-notes':
             keyword = parse_qs(url.query).get('q', [''])[-1].strip()
             if not keyword:
@@ -206,12 +226,31 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/sales/accepted-quotes':
             return self.accepted_quotes(db)
         if self.path == '/api/sales/orders':
-            return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
+            # expected_amount = sum of (confirmed quantity x unit price) over the
+            # order's lines, using the same quantity as the order detail. It is
+            # NULL when the order has no lines or a line has no unit price.
+            return self.rows(db, """SELECT o.*,c.name AS customer,
+                                           (SELECT CASE WHEN COUNT(*)=0 OR COUNT(*)<>COUNT(a.amount)
+                                                        THEN NULL ELSE SUM(a.amount) END
+                                            FROM (SELECT l.unit_price*COALESCE(
+                                                      (SELECT rl.quantity FROM revision_lines rl
+                                                       JOIN approved_revisions r ON r.id=rl.revision_id
+                                                       WHERE rl.line_id=l.id AND r.order_id=l.order_id
+                                                       ORDER BY r.version DESC LIMIT 1),l.quantity) AS amount
+                                                  FROM order_lines l WHERE l.order_id=o.id) a) AS expected_amount
+                                    FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if url.path == '/api/production/jobs':
             filters = parse_qs(url.query)
-            overdue_only = 'overdue' in filters.get('outsourcing', [])
-            include_cancelled = 'include' in filters.get('cancelled', [])
+            if (set(filters) - {'outsourcing', 'owner', 'cancelled'}
+                    or filters.get('outsourcing', ['overdue']) != ['overdue']
+                    or filters.get('owner', ['none']) != ['none']
+                    or filters.get('cancelled', ['include']) != ['include']):
+                raise ValueError('絞り込み条件が不正です')
+            overdue_only = 'outsourcing' in filters
+            unassigned_only = 'owner' in filters
+            include_cancelled = 'cancelled' in filters
+            # "Unassigned" = no owner set, or the owner no longer exists in staff.
             return self.rows(db, """SELECT j.*,s.name AS owner,
                                            EXISTS (SELECT 1 FROM job_due_changes c
                                                    WHERE c.job_id=j.id AND c.acknowledged_at IS NULL
@@ -232,7 +271,8 @@ class Handler(SimpleHTTPRequestHandler):
                                         WHERE o.job_id=j.id AND o.state='sent'
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     ))
-                                    ORDER BY j.id""", (include_cancelled, overdue_only))
+                                      AND (NOT ? OR s.id IS NULL)
+                                    ORDER BY j.id""", (include_cancelled, overdue_only, unassigned_only))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l
@@ -299,6 +339,21 @@ class Handler(SimpleHTTPRequestHandler):
             terms = self.rows(db, """SELECT billing_closing_day,payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
+        if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/revision-quantities', self.path):
+            lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
+                     else 'SELECT line_id FROM job_lines WHERE job_id=?')
+            def revision(column, condition):
+                return f"""(SELECT {column} FROM revision_lines rl JOIN revisions r ON r.id=rl.revision_id
+                            WHERE rl.line_id=l.id AND r.order_id=l.order_id AND {condition}
+                            ORDER BY r.version DESC,r.id DESC LIMIT 1)"""
+            return self.rows(db, f"""SELECT l.id,l.label,
+                                            {revision('rl.quantity', 'r.version=1')} AS initial_quantity,
+                                            {revision('rl.quantity', 'r.approved_at IS NOT NULL')} AS approved_quantity,
+                                            {revision('r.version', 'r.approved_at IS NOT NULL')} AS approved_version,
+                                            {revision('rl.quantity', 'r.approved_at IS NULL')} AS unapproved_quantity,
+                                            {revision('r.version', 'r.approved_at IS NULL')} AS unapproved_version
+                                     FROM order_lines l WHERE l.id IN ({lines})
+                                     ORDER BY l.id""", (int(match[2]),))
         if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
             lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
                      else 'SELECT line_id FROM job_lines WHERE job_id=?')
@@ -395,6 +450,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.release_order_hold(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if self.path == '/api/production/shifts':
+            return self.create_shift(db, data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/receipts', self.path):
             return self.save_shipment_receipt(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
@@ -1059,6 +1116,40 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+    def create_shift(self, db, data):
+        staff = int(data.get('staff', 0))
+        work_on = str(data.get('work_on', ''))
+        starts_at = str(data.get('starts_at', ''))
+        ends_at = str(data.get('ends_at', ''))
+        # Times are compared as zero-padded strings, matching the stored format.
+        try:
+            for value, pattern, layout in ((work_on, r'\d{4}-\d{2}-\d{2}', '%Y-%m-%d'),
+                                           (starts_at, r'\d{2}:\d{2}', '%H:%M'),
+                                           (ends_at, r'\d{2}:\d{2}', '%H:%M')):
+                if not re.fullmatch(pattern, value):
+                    raise ValueError
+                datetime.strptime(value, layout)
+        except ValueError:
+            raise ValueError('勤務日と開始・終了時刻を正しく入力してください') from None
+        if starts_at >= ends_at:
+            raise ValueError('終了時刻は開始時刻より後にしてください')
+
+        # Serialize the overlap check with the insert.
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, "SELECT 1 FROM staff WHERE id=? AND department='production'",
+                          (staff,)).fetchone():
+            raise ValueError('制作管理部の担当者を指定してください')
+        overlap = self.query(db, """SELECT starts_at,ends_at FROM staff_shifts
+                                    WHERE staff_id=? AND work_on=? AND starts_at<? AND ends_at>?
+                                    ORDER BY starts_at,id LIMIT 1""",
+                             (staff, work_on, ends_at, starts_at)).fetchone()
+        if overlap:
+            raise ValueError(f'{work_on} {overlap["starts_at"]}〜{overlap["ends_at"]} の勤務予定と'
+                             '時間が重なるため登録できません')
+        shift = self.query(db, """INSERT INTO staff_shifts(staff_id,work_on,starts_at,ends_at)
+                                  VALUES(?,?,?,?)""", (staff, work_on, starts_at, ends_at)).lastrowid
+        return {'id': shift}
 
     def shipment_receipts(self, db, job):
         return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,t.label AS site,r.received_on,r.status
