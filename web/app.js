@@ -67,6 +67,8 @@ async function show(row) {
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
+        await showDestinationSplits(detailPath, row, items);
+        if (current?.id !== row.id) return;
         showInvoices(related);
     }
     else {
@@ -89,6 +91,32 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+async function showDestinationSplits(detailPath, order, items) {
+    const form = el('destination-split');
+    const button = form.querySelector('button');
+    form.hidden = order.status !== 'confirmed';
+    if (form.hidden) return;
+    button.disabled = true;
+    const sites = await request(detailPath + '/destination-splits');
+    if (current?.id !== order.id) return;
+    options(form, 'line', items, 'label');
+    const line = form.elements.line;
+    const site = form.elements.site;
+    const quantity = form.elements.quantity;
+    site.onchange = () => {
+        const plan = sites.find(item => item.line_id === Number(line.value) && item.id === Number(site.value));
+        quantity.value = plan?.quantity ?? 0;
+    };
+    line.onchange = () => {
+        const choices = sites.filter(item => item.line_id === Number(line.value));
+        const distinct = [...new Map(choices.map(item => [item.id, item])).values()];
+        options(form, 'site', distinct, 'label');
+        site.onchange();
+        button.disabled = !distinct.length;
+    };
+    line.onchange();
 }
 
 function run(action) {
@@ -184,6 +212,14 @@ run(async () => {
     if (sales) {
         options(el('create'), 'customer', master.customers);
         options(el('create'), 'product', master.products);
+        el('confirm').insertAdjacentHTML('afterend', `
+            <form id="destination-split" hidden><h3>納品先ごとの予定数</h3>
+            <label>対象明細<select name="line" required></select></label>
+            <label>納品先<select name="site" required></select></label>
+            <label>予定数<input type="number" name="quantity" min="0" required></label>
+            <button>保存</button></form>
+        `);
+        bind(el('destination-split'), data => request(endpoint + '/' + current.id + '/destination-splits', data));
         const invoiceHeading = document.createElement('h3');
         invoiceHeading.textContent = '請求・入金';
         const invoices = document.createElement('div');
