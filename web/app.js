@@ -242,6 +242,20 @@ async function show(row) {
         if (current === row) await showStepRuns(detailPath, row);
         if (current?.id === row.id) await showShipmentCancellations(detailPath, row);
     }
+    if (current?.id === row.id) await showArtworkVersions(detailPath, row);
+}
+
+async function showArtworkVersions(detailPath, row) {
+    const target = el('artwork-versions');
+    target.replaceChildren();
+    const files = await request(detailPath + '/artwork-versions');
+    if (current?.id !== row.id) return;
+    if (!files.length) {
+        target.textContent = '入稿ファイルはありません';
+        return;
+    }
+    table(target, ['明細', '版', 'ファイル名', '入稿日'], files.map(file =>
+        [file.label, file.version_label, file.filename, file.submitted_at]));
 }
 
 async function showTasks(detailPath, order) {
@@ -284,6 +298,17 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
+}
+
+function showReturns(returns) {
+    const target = el('returns');
+    if (!returns.length) {
+        target.textContent = '返品履歴はありません';
+        return;
+    }
+    table(target, ['返品番号', '作業指示', '出荷日', '納品先', '追跡番号', '明細', '返品数', '返品理由'],
+        returns.map(record => [record.id, record.job_number, record.shipped_on, record.site,
+            record.tracking, record.label, record.quantity, record.reason]));
 }
 
 async function showDestinationSplits(detailPath, order, items) {
@@ -358,8 +383,16 @@ async function refresh() {
 async function openLinkedJob(rows) {
     const id = new URLSearchParams(location.search).get('job');
     if (id === null) return;
-    const job = rows?.find(row => String(row.id) === id);
-    if (!job) throw new Error('指定された作業指示が見つかりません');
+    const matchesId = row => String(row.id) === id;
+    let job = rows?.find(matchesId);
+    if (!job) {
+        const jobs = await request(endpoint + '?cancelled=include');
+        job = jobs.find(matchesId);
+        if (!job) throw new Error('指定された作業指示が見つかりません');
+
+        el('include-cancelled-orders').checked = true;
+        await refresh();
+    }
     await show(job);
     el('detail').scrollIntoView();
 }
@@ -468,6 +501,11 @@ run(async () => {
         await refresh();
         if (sales) await refreshDraftQuotes();
     });
+    const artworkHeading = document.createElement('h3');
+    artworkHeading.textContent = '入稿ファイル（版）';
+    const artworkVersions = document.createElement('div');
+    artworkVersions.id = 'artwork-versions';
+    el('lines').after(artworkHeading, artworkVersions);
     if (sales) {
         options(el('create'), 'customer', master.customers);
         const create = el('create');
