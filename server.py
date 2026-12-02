@@ -111,6 +111,17 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY j.id""", (overdue_only,))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
+            return self.rows(db, """
+                WITH totals AS (
+                    SELECT i.number, i.issued_on,
+                           COALESCE((SELECT SUM(l.amount) FROM invoice_lines l WHERE l.invoice_id=i.id),0) AS billed,
+                           COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS paid
+                    FROM invoices i WHERE i.order_id=?
+                )
+                SELECT *, billed-paid AS outstanding
+                FROM totals ORDER BY issued_on, number
+            """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
