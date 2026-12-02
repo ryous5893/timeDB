@@ -52,6 +52,19 @@ async function showStepMachines(detailPath, job) {
     target.hidden = false;
 }
 
+async function showQualityRuns(detailPath, job) {
+    const form = el('quality-check');
+    const button = form.querySelector('button');
+    button.disabled = true;
+    const runs = await request(detailPath + '/quality-checks');
+    if (current?.id !== job.id) return;
+    options(form, 'run', runs.map(run => ({
+        id: run.id, name: `${run.process ?? '工程'} #${run.id}（${run.started_on ?? '—'}〜${run.ended_on ?? '—'}）`
+    })));
+    button.disabled = !runs.length;
+    el('quality-check-status').hidden = Boolean(runs.length);
+}
+
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
 async function show(row) {
@@ -76,6 +89,8 @@ async function show(row) {
         line.onchange = () => options(form, 'site',
             related.filter(site => site.line_id === Number(line.value)), 'label');
         line.onchange();
+        await showQualityRuns(detailPath, row);
+        if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
     }
 }
@@ -200,6 +215,11 @@ run(async () => {
         const machines = document.createElement('div');
         machines.id = 'step-machines';
         el('lines').after(machineHeading, machines);
+        const quality = el('quality-check');
+        bind(quality, async data => {
+            await request(endpoint + '/' + current.id + '/quality-checks', data);
+            quality.reset();
+        });
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
