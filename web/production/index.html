@@ -4,4 +4,8 @@
 <h2>指定日の出勤者</h2>
 <form id="duty-filter"><label>日付<input name="on" type="date" required></label><button>絞り込み</button></form>
 <div id="duty-list"></div>
+</section><section id="machine-steps">
+<h2>設備別の当日工程</h2>
+<form id="machine-filter"><label>設備<select name="machine" required></select></label><label>日付（作業指示の納期）<input name="on" type="date" required></label><button>表示</button></form>
+<div id="machine-step-list"></div>
 </section><section id="detail" hidden><h2 id="title"></h2><div id="lines"></div><h3>担当割当</h3><form id="assign"><label>担当者<select name="owner" required></select></label><button>登録</button></form><h3>納品登録</h3><form id="deliver"><label>対象明細<select name="line" required></select></label><label>納品先<select name="site" required></select></label><label>納品数<input name="quantity" type="number" required></label><label>納品日<input name="shipped_on" type="date" required></label><label>追跡番号<input name="tracking" type="text" ></label><button>登録</button></form></section><p id="message" role="status"></p><script type="module" src="/app.js"></script></main></html>
