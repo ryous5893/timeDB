@@ -63,7 +63,7 @@ async function show(row) {
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
-    table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済', '残数'], items.map(item =>
+    table(el('lines'), ['明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数'], items.map(item =>
         [item.label, item.quantity, item.delivered, item.quantity - item.delivered]));
     if (sales) {
         el('confirm').disabled = row.status !== 'draft';
