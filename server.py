@@ -225,6 +225,13 @@ class Handler(SimpleHTTPRequestHandler):
             terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
                                      WHERE customer_id=? ORDER BY id""", (int(match[1]),))
             return dict(customer) | {'terms': terms}
+        if match := re.fullmatch(r'/api/(sales/orders|production/jobs)/(\d+)/artwork-versions', self.path):
+            lines = ('SELECT id FROM order_lines WHERE order_id=?' if match[1] == 'sales/orders'
+                     else 'SELECT line_id FROM job_lines WHERE job_id=?')
+            return self.rows(db, f"""SELECT l.label,f.version_label,f.filename,f.submitted_at
+                                     FROM artwork_files f JOIN order_lines l ON l.id=f.line_id
+                                     WHERE f.line_id IN ({lines})
+                                     ORDER BY f.line_id,f.submitted_at DESC,f.id DESC""", (int(match[2]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/status-history', self.path):
             return self.order_status_history(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
