@@ -1073,15 +1073,6 @@ def ensure_order_tag_uniqueness(db):
     db.execute('DROP INDEX IF EXISTS idx_order_tags_order_label')
 
 
-def positive_quantity(value):
-    if type(value) is not int and not (isinstance(value, str) and re.fullmatch(r'[0-9]+', value)):
-        raise ValueError('取り置き数は1以上の整数を指定してください')
-    quantity = int(value)
-    if not 1 <= quantity <= 2**63-1:
-        raise ValueError('取り置き数は1以上の有効な整数を指定してください')
-    return quantity
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8000)
