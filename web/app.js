@@ -273,9 +273,10 @@ async function showStepRuns(detailPath, row) {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related, lineJobs, returns] = await Promise.all([
+    const [items, related, sitePlans, lineJobs, returns] = await Promise.all([
         request(detailPath),
         request(detailPath + (sales ? '/invoices' : '/sites')),
+        request(detailPath + '/site-plans'),
         sales ? request(detailPath + '/line-jobs') : [],
         request(detailPath + '/returns')
     ]);
@@ -299,6 +300,7 @@ async function show(row) {
     table(el('lines'), ['明細番号', '明細', sales ? '確定数' : '割当数', '納品済（返品差引後）', '残数', ...(sales ? ['作業指示'] : [])],
         items.map(item => [item.id, item.label, item.quantity, item.delivered, item.quantity - item.delivered,
             ...(sales ? [jobLinks(item)] : [])]));
+    showSitePlans(sitePlans);
     if (sales) {
         if (current !== row) return;
         await showDueChangeForm(detailPath, row);
@@ -407,6 +409,17 @@ async function showOrderNoteEntry(detailPath, row) {
     if (staff.some(person => person.id === row.owner_id)) form.elements.staff.value = row.owner_id;
     form.querySelector('button').disabled = !staff.length;
     table(target, ['記録日時', '担当者', 'メモ'], notes.map(note => [note.recorded_on, note.staff, note.body]));
+}
+
+function showSitePlans(plans) {
+    const target = el('site-plans');
+    if (!plans.length) {
+        target.textContent = '納品先別の予定はありません';
+        return;
+    }
+    table(target, ['明細', '納品先', '予定数', '納品済', '残数'], plans.map(plan =>
+        [plan.label, plan.site, plan.planned, plan.delivered,
+         plan.planned == null ? null : plan.planned - plan.delivered]));
 }
 
 async function showTasks(detailPath, order) {
@@ -997,6 +1010,11 @@ run(async () => {
         machineFilter.onsubmit = run(showMachineSteps);
         if (master.machines.length) await showMachineSteps();
     }
+    const sitePlanHeading = document.createElement('h3');
+    sitePlanHeading.textContent = '納品先別の予定数';
+    const sitePlans = document.createElement('div');
+    sitePlans.id = 'site-plans';
+    el('lines').after(sitePlanHeading, sitePlans);
     const rows = await refresh();
     if (sales) await refreshDraftQuotes();
     else await openLinkedJob(rows);

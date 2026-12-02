@@ -41,6 +41,19 @@ FROM job_lines jl JOIN order_lines l ON l.id=jl.line_id
 JOIN orders o ON o.id=l.order_id
 WHERE jl.job_id=? ORDER BY l.id
 """
+# Planned quantity per delivery site for each order line, with what was
+# actually shipped to that site (voided shipments excluded).
+SITE_PLANS = """
+SELECT l.id AS line_id,l.label,s.label AS site,d.quantity AS planned,
+       COALESCE((SELECT SUM(sl.quantity) FROM shipment_lines sl
+                 JOIN shipments sh ON sh.id=sl.shipment_id
+                 WHERE sl.line_id=l.id AND sh.site_id=d.site_id
+                   AND sh.voided_at IS NULL),0) AS delivered
+FROM destination_splits d
+JOIN order_lines l ON l.id=d.line_id
+LEFT JOIN sites s ON s.id=d.site_id
+WHERE l.id IN ({lines}) ORDER BY l.id,d.site_id,d.id
+"""
 RETURN_RECORDS = """
 SELECT r.id,j.number AS job_number,s.shipped_on,t.label AS site,s.tracking,
        l.label,r.quantity,r.reason
@@ -209,6 +222,12 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE o.id=? ORDER BY l.id,s.id,d.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/site-plans', self.path):
+            return self.rows(db, SITE_PLANS.format(lines='SELECT id FROM order_lines WHERE order_id=?'),
+                             (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/site-plans', self.path):
+            return self.rows(db, SITE_PLANS.format(lines='SELECT line_id FROM job_lines WHERE job_id=?'),
+                             (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds', self.path):
             return self.order_holds(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
