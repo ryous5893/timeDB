@@ -83,6 +83,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'error': 'DB処理に失敗しました'}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def read(self, db):
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/shipments', self.path):
+            return self.rows(db, """SELECT s.id,s.shipped_on,s.tracking,s.voided_at,t.label AS site
+                                    FROM shipments s LEFT JOIN sites t ON t.id=s.site_id
+                                    WHERE s.job_id=? ORDER BY s.shipped_on,s.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
             return self.rows(db, """SELECT s.sequence,t.name AS process,m.name AS machine
                                     FROM process_steps s
@@ -231,6 +235,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.assign(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
+        if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
+            return self.void_shipment(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/quotes/(\d+)/extend', self.path):
             return self.extend_quote(db, int(match[1]), data)
         raise LookupError('APIが見つかりません')
@@ -474,6 +480,18 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO shipment_lines(shipment_id,line_id,quantity) VALUES(?,?,?)',
                    (shipment,line,quantity))
         return {'id': shipment}
+
+    def void_shipment(self, db, shipment):
+        updated = self.query(db, """UPDATE shipments SET voided_at=CURRENT_TIMESTAMP
+                                    WHERE id=? AND voided_at IS NULL""", (shipment,))
+        if not updated.rowcount:
+            if not self.query(db, 'SELECT 1 FROM shipments WHERE id=?', (shipment,)).fetchone():
+                raise LookupError('出荷が見つかりません')
+            raise ValueError('この出荷はすでに取り消されています')
+        self.query(db, """INSERT INTO shipment_events(shipment_id,event,occurred_on)
+                          SELECT id,'voided',voided_at FROM shipments WHERE id=?""", (shipment,))
+        return {'id': shipment}
+
 
 def main():
     parser = argparse.ArgumentParser()
