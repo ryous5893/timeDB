@@ -94,6 +94,11 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN machines m ON m.id=s.machine_id
                                     WHERE s.job_id=?
                                     ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
+            return self.rows(db, """SELECT r.id,r.started_on,r.ended_on,t.name AS process
+                                    FROM step_runs r JOIN process_steps s ON s.id=r.step_id
+                                    LEFT JOIN process_types t ON t.id=s.process_id
+                                    WHERE s.job_id=? ORDER BY s.sequence,r.id""", (int(match[1]),))
         url = urlsplit(self.path)
         if url.path == '/api/production/machine-steps':
             return self.machine_steps(db, parse_qs(url.query))
@@ -233,6 +238,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.confirm_order(db, int(match[1]))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/assign', self.path):
             return self.assign(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
+            return self.record_quality_check(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
@@ -434,6 +441,29 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError('在籍中の制作担当者を選択してください')
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'in_progress'))
         return {'id': job}
+
+    def record_quality_check(self, db, job, data):
+        run = int(data.get('run', 0))
+        inspected, rejected = (data.get(field) for field in ('inspected', 'rejected'))
+        if any(type(value) is not int and not (
+                isinstance(value, str) and re.fullmatch(r'[0-9]+', value))
+               for value in (inspected, rejected)):
+            raise ValueError('検品数と不良数は整数を入力してください')
+        inspected, rejected = int(inspected), int(rejected)
+        if not 1 <= inspected <= 2**63-1 or rejected < 0:
+            raise ValueError('検品数は1以上、不良数は0以上の有効な整数を入力してください')
+        if rejected > inspected:
+            raise ValueError('不良数は検品数以下にしてください')
+        outcome = data.get('outcome')
+        if outcome not in ('passed', 'failed'):
+            raise ValueError('検品結果を選択してください')
+        db.execute('BEGIN IMMEDIATE')
+        if not self.query(db, """SELECT 1 FROM step_runs r JOIN process_steps s ON s.id=r.step_id
+                                 WHERE r.id=? AND s.job_id=?""", (run, job)).fetchone():
+            raise LookupError('この作業の工程実績が見つかりません')
+        check = self.query(db, """INSERT INTO quality_checks(run_id,outcome,inspected,rejected)
+                                   VALUES(?,?,?,?)""", (run, outcome, inspected, rejected)).lastrowid
+        return {'id': check}
 
     def deliver(self, db, data):
         job = int(data.get('job', 0))
