@@ -199,6 +199,14 @@ class Handler(SimpleHTTPRequestHandler):
                                     LEFT JOIN order_lines l ON l.id=il.line_id
                                     WHERE i.order_id=?
                                     ORDER BY i.issued_on,i.number,il.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/customers/(\d+)/terms', self.path):
+            customer = self.query(db, 'SELECT name,code FROM customers WHERE id=?',
+                                  (int(match[1]),)).fetchone()
+            if not customer:
+                raise LookupError('取引先が見つかりません')
+            terms = self.rows(db, """SELECT payment_days,tax_mode FROM customer_terms
+                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
+            return dict(customer) | {'terms': terms}
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/cancelled-order-deliveries', self.path):
             return self.rows(db, """SELECT l.label,s.shipped_on,s.tracking,sl.quantity,s.voided_at
                                     FROM shipments s
