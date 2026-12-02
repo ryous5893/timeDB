@@ -81,6 +81,23 @@ async function showStepMachines(detailPath, job) {
     target.hidden = false;
 }
 
+async function showQualityFindings(detailPath, row) {
+    const form = el('append-quality-resolution');
+    const target = el('quality-findings');
+    form.querySelector('button').disabled = true;
+    target.replaceChildren();
+    const findings = await request(detailPath + '/quality-findings');
+    if (current !== row) return;
+    options(form, 'finding', findings.map(item => ({id: item.id, name: '#' + item.id + ' ' + item.finding})));
+    form.querySelector('button').disabled = !findings.length;
+    table(target, ['工程', '実績の開始', '指摘', '対応内容'], findings.map(item => {
+        const resolution = document.createElement('span');
+        resolution.style.whiteSpace = 'pre-wrap';
+        resolution.textContent = item.resolution || '—';
+        return [item.process, item.started_on, item.finding, resolution];
+    }));
+}
+
 async function showQualityRuns(detailPath, job) {
     const form = el('quality-check');
     const button = form.querySelector('button');
@@ -253,6 +270,8 @@ async function show(row) {
             }
             history.hidden = false;
         }
+        if (current !== row) return;
+        await showQualityFindings(detailPath, row);
         await showQualityRuns(detailPath, row);
         if (current?.id !== row.id) return;
         await showStepMachines(detailPath, row);
@@ -625,6 +644,16 @@ run(async () => {
             <form id="quality-check"><label>工程実績<select name="run" required></select></label><label>検品数<input name="inspected" type="number" min="1" required></label><label>不良数<input name="rejected" type="number" min="0" required></label><label>結果<select name="outcome" required><option value="passed">合格</option><option value="failed">不合格</option></select></label><button>登録</button></form>
             <p id="quality-check-status" hidden>検品を登録できる工程実績がありません。</p>
         `);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>検品指摘と対応</h3>
+            <form id="append-quality-resolution"><label>指摘<select name="finding" required></select></label><label>対応内容<textarea name="resolution" required></textarea></label><button>追記</button></form>
+            <div id="quality-findings"></div>
+        `);
+        const appendQualityResolution = el('append-quality-resolution');
+        bind(appendQualityResolution, async data => {
+            await request(endpoint + '/' + current.id + '/quality-findings/resolution', data);
+            appendQualityResolution.reset();
+        });
         const quality = el('quality-check');
         bind(quality, async data => {
             await request(endpoint + '/' + current.id + '/quality-checks', data);
