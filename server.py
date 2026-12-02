@@ -118,6 +118,11 @@ class Handler(SimpleHTTPRequestHandler):
                                     ORDER BY j.id""", (overdue_only,))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/tasks', self.path):
+            return self.rows(db, """SELECT t.id,t.title,t.due_on,s.name AS staff
+                                    FROM sales_tasks t LEFT JOIN staff s ON s.id=t.staff_id
+                                    WHERE t.order_id=? AND (t.closed_on IS NULL OR t.closed_on='')
+                                    ORDER BY t.due_on IS NULL,t.due_on,t.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
             return self.rows(db, """
                 WITH totals AS (
