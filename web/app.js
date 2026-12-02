@@ -72,7 +72,9 @@ function run(action) {
 }
 
 async function refresh() {
-    const rows = await request(endpoint);
+    const overdueOnly = !sales && el('overdue-outsourcing').checked;
+    const rows = await request(overdueOnly ? endpoint + '?outsourcing=overdue' : endpoint);
+    if (!sales && el('overdue-outsourcing').checked !== overdueOnly) return;
     table(el('list'), ['番号','件名',sales ? '取引先' : '担当','状態','納期','詳細'], rows.map(row => {
         const button = document.createElement('button');
         button.textContent = '開く';
@@ -82,6 +84,10 @@ async function refresh() {
     if (current) {
         const updated = rows.find(row => row.id === current.id);
         if (updated) await show(updated);
+        else if (overdueOnly) {
+            current = undefined;
+            el('detail').hidden = true;
+        }
     }
 }
 
@@ -158,6 +164,7 @@ run(async () => {
         options(el('assign'), 'owner', master.staff);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
         bindDelivery(el('deliver'));
+        el('overdue-outsourcing').onchange = run(refresh);
     }
     await refresh();
     if (sales) await refreshDraftQuotes();
