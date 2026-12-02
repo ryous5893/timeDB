@@ -408,6 +408,21 @@ class Handler(SimpleHTTPRequestHandler):
 
     def assign(self, db, job, data):
         owner = int(data.get('owner', 0))
+        # Serialize the artwork review check with the status change.
+        db.execute('BEGIN IMMEDIATE')
+        # A line is unreviewed when its latest artwork file has no review yet.
+        unreviewed = self.query(db, """
+            SELECT l.label,f.filename
+            FROM job_lines jl
+            JOIN order_lines l ON l.id=jl.line_id
+            JOIN artwork_files f ON f.id=(SELECT id FROM artwork_files WHERE line_id=jl.line_id
+                                          ORDER BY submitted_at DESC,id DESC LIMIT 1)
+            WHERE jl.job_id=? AND NOT EXISTS (SELECT 1 FROM artwork_reviews r WHERE r.file_id=f.id)
+            ORDER BY l.id LIMIT 1
+        """, (job,)).fetchone()
+        if unreviewed:
+            raise ValueError(f'明細「{unreviewed["label"]}」の最新の入稿データ（{unreviewed["filename"]}）が'
+                             '未審査のため、制作に着手できません。審査を登録してから担当を割り当ててください')
         updated = self.query(db, """UPDATE jobs SET owner_id=?,status='in_progress'
                                     WHERE id=? AND EXISTS (
                                         SELECT 1 FROM staff
