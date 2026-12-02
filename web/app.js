@@ -229,6 +229,8 @@ async function show(row) {
         await showTasks(detailPath, row);
         if (current?.id !== row.id) return;
         await showCustomerCard(row);
+        if (current !== row) return;
+        await showOrderHolds(detailPath, row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -457,6 +459,36 @@ async function openLinkedJob(rows) {
     el('detail').scrollIntoView();
 }
 
+async function showOrderHolds(detailPath, row) {
+    const target = el('order-holds');
+    target.replaceChildren();
+    const holds = await request(detailPath + '/holds');
+    if (current !== row) return;
+    if (!holds.length) {
+        target.textContent = '保留の記録はありません';
+        return;
+    }
+    table(target, ['理由', '保留日', '解除日', '操作'], holds.map(hold => {
+        let action = '解除済み';
+        if (!hold.released_on) {
+            action = document.createElement('button');
+            action.textContent = '解除';
+            action.onclick = run(async () => {
+                action.disabled = true;
+                try {
+                    const saved = await request(detailPath + '/holds/release', {hold: hold.id});
+                    el('message').textContent = saved.released_on + ' の日付で保留を解除しました';
+                    await refresh();
+                } catch (error) {
+                    action.disabled = false;
+                    throw error;
+                }
+            });
+        }
+        return [hold.reason, hold.opened_on, hold.released_on || '—', action];
+    }));
+}
+
 async function refreshDraftQuotes() {
     const quotes = await request('/api/sales/draft-quotes');
     const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
@@ -608,6 +640,10 @@ run(async () => {
         customerCard.id = 'customer-card';
         el('lines').before(customerCardHeading, customerCard);
         bindOrderQuantity(el('create').elements.quantity);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>保留と解除履歴</h3>
+            <div id="order-holds"></div>
+        `);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
             await request(endpoint + '/' + current.id + '/confirm', {});

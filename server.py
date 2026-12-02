@@ -186,6 +186,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE o.id=? ORDER BY l.id,s.id,d.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds', self.path):
+            return self.order_holds(db, int(match[1]))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
             return self.rows(db, """SELECT jl.line_id,j.id AS job_id,j.number
                                     FROM job_lines jl
@@ -307,6 +309,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.assign(db, int(match[1]), data)
         if match := re.fullmatch(r'/api/production/jobs/(\d+)/quality-checks', self.path):
             return self.record_quality_check(db, int(match[1]), data)
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/holds/release', self.path):
+            return self.release_order_hold(db, int(match[1]), data)
         if self.path == '/api/production/deliveries':
             return self.deliver(db, data)
         if match := re.fullmatch(r'/api/production/shipments/(\d+)/void', self.path):
@@ -545,6 +549,25 @@ class Handler(SimpleHTTPRequestHandler):
         self.query(db, 'INSERT INTO job_lines SELECT ?,id,quantity FROM order_lines WHERE order_id=?', (job, order_id))
         self.query(db, 'INSERT INTO job_events(job_id,state) VALUES(?,?)', (job,'queued'))
         return {'job_id': job}
+
+    def order_holds(self, db, order):
+        return self.rows(db, """SELECT id,reason,opened_on,released_on
+                                FROM order_holds WHERE order_id=? ORDER BY opened_on,id""", (order,))
+
+    def release_order_hold(self, db, order, data):
+        hold = int(data.get('hold', 0))
+        updated = self.query(db, """
+            UPDATE order_holds SET released_on=date('now','+9 hours')
+            WHERE id=? AND order_id=? AND (released_on IS NULL OR released_on='')
+        """, (hold,order))
+        if not updated.rowcount:
+            record = self.query(db, 'SELECT released_on FROM order_holds WHERE id=? AND order_id=?',
+                                (hold,order)).fetchone()
+            if not record:
+                raise LookupError('この受注の保留が見つかりません')
+            raise ValueError('この保留はすでに解除されています')
+        record = self.query(db, 'SELECT released_on FROM order_holds WHERE id=?', (hold,)).fetchone()
+        return {'id': hold, 'released_on': record['released_on']}
 
     def reserve_material(self, db, job, data):
         lot = int(data.get('lot', 0))
