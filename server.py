@@ -124,6 +124,13 @@ class Handler(SimpleHTTPRequestHandler):
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     )
                                     ORDER BY j.id""", (overdue_only,))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
+            return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
+                                    FROM order_lines l
+                                    JOIN orders o ON o.id=l.order_id
+                                    JOIN sites s ON s.customer_id=o.customer_id
+                                    LEFT JOIN destination_splits d ON d.line_id=l.id AND d.site_id=s.id
+                                    WHERE o.id=? ORDER BY l.id,s.id,d.id""", (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/line-jobs', self.path):
@@ -183,6 +190,8 @@ class Handler(SimpleHTTPRequestHandler):
         data = json.loads(self.rfile.read(size) or b'{}')
         if not isinstance(data, dict):
             raise ValueError('入力形式が不正です')
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
+            return self.save_destination_split(db, int(match[1]), data)
         if self.path == '/api/sales/orders':
             return self.create_order(db, data)
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/confirm', self.path):
@@ -249,6 +258,48 @@ class Handler(SimpleHTTPRequestHandler):
                                 JOIN customers c ON c.id=o.customer_id
                                 WHERE q.status='accepted'
                                 ORDER BY q.number,q.id""")
+
+    def save_destination_split(self, db, order, data):
+        line = int(data.get('line', 0))
+        site = int(data.get('site', 0))
+        quantity = data.get('quantity')
+        if type(quantity) is not int and not (
+                isinstance(quantity, str) and re.fullmatch(r'[0-9]+', quantity)):
+            raise ValueError('予定数は0以上の整数を指定してください')
+        quantity = int(quantity)
+        if not 0 <= quantity <= 2**63-1:
+            raise ValueError('予定数は0以上の有効な整数を指定してください')
+        db.execute('BEGIN IMMEDIATE')
+        details = self.query(db, """
+            SELECT o.status, o.customer_id,
+                   COALESCE((SELECT rl.quantity FROM revision_lines rl
+                             JOIN approved_revisions r ON r.id=rl.revision_id
+                             WHERE rl.line_id=l.id AND r.order_id=o.id
+                             ORDER BY r.version DESC LIMIT 1),l.quantity) AS confirmed
+            FROM orders o JOIN order_lines l ON l.order_id=o.id
+            WHERE o.id=? AND l.id=?
+        """, (order, line)).fetchone()
+        if not details:
+            raise LookupError('受注明細が見つかりません')
+        if details['status'] != 'confirmed':
+            raise ValueError('納品予定数を変更できるのは確定済みの受注だけです')
+        if not self.query(db, 'SELECT 1 FROM sites WHERE id=? AND customer_id=?',
+                          (site, details['customer_id'])).fetchone():
+            raise ValueError('受注の取引先に属する納品先を選択してください')
+        splits = self.rows(db, 'SELECT id,site_id,quantity FROM destination_splits WHERE line_id=?', (line,))
+        selected = [split for split in splits if split['site_id'] == site]
+        if len(selected) > 1:
+            raise ValueError('この納品先には複数の予定が登録されています')
+        other_total = sum(split['quantity'] or 0 for split in splits if split['site_id'] != site)
+        if other_total + quantity > details['confirmed']:
+            raise ValueError('納品先ごとの予定数の合計が受注確定数を超えています')
+        if selected:
+            split = selected[0]['id']
+            self.query(db, 'UPDATE destination_splits SET quantity=? WHERE id=?', (quantity, split))
+        else:
+            split = self.query(db, 'INSERT INTO destination_splits(line_id,site_id,quantity) VALUES(?,?,?)',
+                               (line, site, quantity)).lastrowid
+        return {'id': split}
 
     def create_order(self, db, data):
         title = str(data.get('title', ''))
