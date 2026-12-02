@@ -168,14 +168,16 @@ async function showStepRuns(detailPath, row) {
 
 async function show(row) {
     const detailPath = endpoint + '/' + row.id;
-    const [items, related, lineJobs] = await Promise.all([
+    const [items, related, lineJobs, returns] = await Promise.all([
         request(detailPath),
         request(detailPath + (sales ? '/invoices' : '/sites')),
-        sales ? request(detailPath + '/line-jobs') : []
+        sales ? request(detailPath + '/line-jobs') : [],
+        request(detailPath + '/returns')
     ]);
     current = row;
     el('detail').hidden = false;
     el('title').textContent = row.number + ' ' + row.title;
+    showReturns(returns);
     const jobLinks = item => {
         const jobs = lineJobs.filter(job => job.line_id === item.id);
         if (!jobs.length) return '未作成';
@@ -203,6 +205,8 @@ async function show(row) {
         await showInvoiceLines(detailPath, row);
         if (current?.id !== row.id) return;
         await showTasks(detailPath, row);
+        if (current?.id !== row.id) return;
+        await showCustomerCard(row);
     }
     else {
         await showReturnableLines(detailPath, row);
@@ -263,6 +267,24 @@ async function showTasks(detailPath, order) {
         [task.title, task.staff, task.due_on]));
 }
 
+async function showCustomerCard(order) {
+    const target = el('customer-card');
+    target.replaceChildren();
+    const customer = await request('/api/sales/customers/' + order.customer_id + '/terms');
+    if (current?.id !== order.id) return;
+    const name = document.createElement('p');
+    name.textContent = customer.name + '（' + customer.code + '）';
+    target.append(name);
+    if (!customer.terms.length) {
+        target.append('請求の取り決めは登録されていません');
+        return;
+    }
+    const terms = document.createElement('div');
+    table(terms, ['支払いまでの日数', '税区分'], customer.terms.map(term =>
+        [term.payment_days == null ? null : term.payment_days + '日', term.tax_mode]));
+    target.append(terms);
+}
+
 function showInvoices(invoices) {
     const target = el('invoices');
     if (!invoices.length) {
@@ -272,20 +294,6 @@ function showInvoices(invoices) {
     const yen = value => value.toLocaleString('ja-JP') + '円';
     table(target, ['請求番号', '請求日', '請求額', '入金額', '未入金額'], invoices.map(invoice =>
         [invoice.number, invoice.issued_on, yen(invoice.billed), yen(invoice.paid), yen(invoice.outstanding)]));
-}
-
-async function showInvoiceLines(detailPath, order) {
-    const target = el('invoice-lines');
-    target.replaceChildren();
-    const lines = await request(detailPath + '/invoice-lines');
-    if (current?.id !== order.id) return;
-    if (!lines.length) {
-        target.textContent = '請求明細はありません';
-        return;
-    }
-    const yen = value => value == null ? null : value.toLocaleString('ja-JP') + '円';
-    table(target, ['請求番号', '明細', '数量', '明細金額'], lines.map(line =>
-        [line.number, line.label, line.quantity, yen(line.amount)]));
 }
 
 async function showDestinationSplits(detailPath, order, items) {
@@ -497,6 +505,11 @@ run(async () => {
         const tasks = document.createElement('div');
         tasks.id = 'tasks';
         el('lines').after(taskHeading, tasks);
+        const customerCardHeading = document.createElement('h3');
+        customerCardHeading.textContent = '顧客カード';
+        const customerCard = document.createElement('div');
+        customerCard.id = 'customer-card';
+        el('lines').before(customerCardHeading, customerCard);
         bindOrderQuantity(el('create').elements.quantity);
         bind(el('create'), data => request(endpoint, data));
         el('confirm').onclick = run(async () => {
@@ -515,6 +528,7 @@ run(async () => {
             <label>返品数<input name="quantity" type="number" min="1" required></label>
             <label>返品理由<input name="reason" required></label><button>登録</button></form>
             <p id="return-status" hidden>返品を登録できる出荷明細がありません。</p>
+            <h3>返品履歴</h3><div id="returns"></div>
         `);
         const returnForm = el('return-shipment');
         bind(returnForm, async data => {
