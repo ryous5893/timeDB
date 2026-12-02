@@ -94,6 +94,11 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        if match := re.fullmatch(r'/api/production/staff/(\d+)/shifts', self.path):
+            return self.rows(db, """SELECT sh.work_on,sh.starts_at,sh.ends_at FROM staff_shifts sh
+                                    JOIN staff s ON s.id=sh.staff_id
+                                    WHERE s.id=? AND s.department='production'
+                                    ORDER BY sh.work_on,sh.starts_at,sh.id""", (int(match[1]),))
         if self.path == '/api/sales/orders':
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
