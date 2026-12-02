@@ -80,6 +80,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'error': 'DB処理に失敗しました'}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def read(self, db):
+        if match := re.fullmatch(r'/api/production/jobs/(\d+)/step-machines', self.path):
+            return self.rows(db, """SELECT t.name AS process,m.name AS machine
+                                    FROM process_steps s
+                                    LEFT JOIN process_types t ON t.id=s.process_id
+                                    LEFT JOIN machines m ON m.id=s.machine_id
+                                    WHERE s.job_id=?
+                                    ORDER BY s.sequence IS NULL,s.sequence,s.id""", (int(match[1]),))
         if self.path == '/api/master':
             return {
                 'customers': self.rows(db, 'SELECT id,name FROM customers ORDER BY name'),
@@ -94,20 +101,40 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN orders o ON o.id=l.order_id
                                     JOIN sites s ON s.customer_id=o.customer_id
                                     WHERE jl.job_id=? ORDER BY s.id""", (int(match[1]),))
+        if self.path == '/api/sales/draft-quotes':
+            return self.draft_quotes(db)
         if self.path in ('/api/sales/orders', '/api/sales/orders?tags=present'):
             tagged_only = self.path.endswith('?tags=present')
             return self.rows(db, """SELECT o.*,c.name AS customer FROM orders o
                                     JOIN customers c ON c.id=o.customer_id
                                     WHERE NOT ? OR EXISTS (
                                         SELECT 1 FROM order_tags t WHERE t.order_id=o.id
-                                          AND TRIM(t.label) <> ''
+                                          AND TRIM(t.label,char(9,10,11,12,13,32,12288)) <> ''
                                     )
                                     ORDER BY o.number""", (tagged_only,))
-        if self.path == '/api/production/jobs':
+        if self.path in ('/api/production/jobs', '/api/production/jobs?outsourcing=overdue'):
+            overdue_only = self.path.endswith('?outsourcing=overdue')
             return self.rows(db, """SELECT j.*,s.name AS owner FROM jobs j
-                                    LEFT JOIN staff s ON s.id=j.owner_id ORDER BY j.id""")
+                                    LEFT JOIN staff s ON s.id=j.owner_id
+                                    WHERE NOT ? OR EXISTS (
+                                        SELECT 1 FROM outsourcing o
+                                        WHERE o.job_id=j.id AND o.state='sent'
+                                          AND date(o.promised_on) < date('now','+9 hours')
+                                    )
+                                    ORDER BY j.id""", (overdue_only,))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)', self.path):
             return self.rows(db, ORDER_LINES, (int(match[1]),))
+        if match := re.fullmatch(r'/api/sales/orders/(\d+)/invoices', self.path):
+            return self.rows(db, """
+                WITH totals AS (
+                    SELECT i.number, i.issued_on,
+                           COALESCE((SELECT SUM(l.amount) FROM invoice_lines l WHERE l.invoice_id=i.id),0) AS billed,
+                           COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS paid
+                    FROM invoices i WHERE i.order_id=?
+                )
+                SELECT *, billed-paid AS outstanding
+                FROM totals ORDER BY issued_on, number
+            """, (int(match[1]),))
         if match := re.fullmatch(r'/api/production/jobs/(\d+)', self.path):
             return self.rows(db, JOB_LINES, (int(match[1]),))
         raise LookupError('APIが見つかりません')
@@ -129,9 +156,34 @@ class Handler(SimpleHTTPRequestHandler):
             return self.deliver(db, data)
         raise LookupError('APIが見つかりません')
 
+    def draft_quotes(self, db):
+        rows = self.rows(db, """SELECT q.id,q.number,q.title,q.expires_on,c.name AS customer,
+                                        l.id AS line_id,p.name AS product,l.quantity,l.unit_price,
+                                        l.quantity*l.unit_price AS amount
+                                 FROM quotes q
+                                 LEFT JOIN customers c ON c.id=q.customer_id
+                                 LEFT JOIN quote_lines l ON l.quote_id=q.id
+                                 LEFT JOIN products p ON p.id=l.product_id
+                                 WHERE q.status='draft'
+                                 ORDER BY q.number,q.id,l.id""")
+        quotes = {}
+        for row in rows:
+            if row['id'] not in quotes:
+                quotes[row['id']] = {
+                    key: row[key] for key in ('id', 'number', 'title', 'expires_on', 'customer')
+                } | {'lines': []}
+            if row['line_id'] is not None:
+                quotes[row['id']]['lines'].append({
+                    key: row[key] for key in ('product', 'quantity', 'unit_price', 'amount')
+                })
+        for quote in quotes.values():
+            amounts = [line['amount'] for line in quote['lines']]
+            quote['total'] = None if None in amounts else sum(amounts)
+        return list(quotes.values())
+
     def create_order(self, db, data):
         title = str(data.get('title', ''))
-        if not title:
+        if not title.strip():
             raise ValueError('件名を入力してください')
         customer = int(data.get('customer', 0))
         product = int(data.get('product', 0))
