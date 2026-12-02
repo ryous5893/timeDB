@@ -150,6 +150,16 @@ async function showQualityRuns(detailPath, job) {
 const states = {draft:'下書き',confirmed:'確定',cancelled:'取消',queued:'着手待ち',in_progress:'作業中',done:'完了'};
 
 let machineStepsRequest = 0;
+async function showCustomerContacts(detailPath, row) {
+    const path = '/api/sales/customers/' + row.customer_id + '/contacts';
+    const target = el('customer-contacts');
+    target.replaceChildren();
+    const entries = await request(path);
+    if (current !== row) return;
+    table(target, ['連絡先名', 'メールアドレス', '役割'], entries.map(entry =>
+        [entry.name, entry.email, entry.role]));
+}
+
 async function showMachineSteps() {
     const {machine, on} = Object.fromEntries(new FormData(el('machine-filter')));
     const target = el('machine-step-list');
@@ -283,6 +293,8 @@ async function show(row) {
         if (current !== row) return;
         await showArtworkFileForm(detailPath, row, items);
         el('confirm').disabled = row.status !== 'draft';
+        if (current !== row) return;
+        await showCustomerContacts(detailPath, row);
         await showDestinationSplits(detailPath, row, items);
         if (current !== row) return;
         await showArtworkReviews(detailPath, row);
@@ -720,6 +732,16 @@ run(async () => {
             addArtworkFile.reset();
         });
         options(el('create'), 'customer', master.customers);
+        el('detail').insertAdjacentHTML('beforeend', `
+            <h3>取引先の連絡先</h3>
+            <form id="customer-contact"><label>連絡先名<input name="name" type="text" required></label><label>メールアドレス<input name="email" type="email" required></label><label>役割<input name="role" type="text" required></label><button>登録</button></form>
+            <div id="customer-contacts"></div>
+        `);
+        const contact = el('customer-contact');
+        bind(contact, async data => {
+            await request('/api/sales/customers/' + current.customer_id + '/contacts', data);
+            contact.reset();
+        });
         const create = el('create');
         options(create, 'product', master.products);
         if (!master.products.length) {
