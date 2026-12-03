@@ -223,6 +223,11 @@ class Handler(SimpleHTTPRequestHandler):
                                     WHERE customer_id=? ORDER BY id""", (int(match[1]),))
         if self.path == '/api/sales/draft-quotes':
             return self.draft_quotes(db)
+        if match := re.fullmatch(r'/api/production/staff/(\d+)/shifts', self.path):
+            return self.rows(db, """SELECT sh.work_on,sh.starts_at,sh.ends_at FROM staff_shifts sh
+                                    JOIN staff s ON s.id=sh.staff_id
+                                    WHERE s.id=? AND s.department='production'
+                                    ORDER BY sh.work_on,sh.starts_at,sh.id""", (int(match[1]),))
         if self.path == '/api/sales/accepted-quotes':
             return self.accepted_quotes(db)
         if self.path == '/api/sales/orders':

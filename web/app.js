@@ -880,6 +880,41 @@ function bindDelivery(form) {
     });
 }
 
+function bindStaffShifts(form) {
+    const owner = form.elements.owner;
+    const heading = document.createElement('h4');
+    heading.textContent = '選択中の担当者の勤務予定';
+    const target = document.createElement('div');
+    target.id = 'staff-shifts';
+    target.setAttribute('aria-live', 'polite');
+    form.after(heading, target);
+
+    const refreshShifts = run(async () => {
+        const staffId = owner.value;
+        if (!staffId) {
+            target.textContent = '担当者を選択してください';
+            return;
+        }
+        target.textContent = '勤務予定を読み込み中';
+        try {
+            const shifts = await request('/api/production/staff/' + staffId + '/shifts');
+            if (owner.value !== staffId) return;
+            if (shifts.length) {
+                table(target, ['勤務日', '開始時刻', '終了時刻'], shifts.map(shift =>
+                    [shift.work_on, shift.starts_at, shift.ends_at]));
+            } else {
+                target.textContent = '勤務予定は登録されていません';
+            }
+        } catch (error) {
+            if (owner.value !== staffId) return;
+            target.textContent = '勤務予定を取得できませんでした';
+            throw error;
+        }
+    });
+    owner.addEventListener('change', refreshShifts);
+    refreshShifts();
+}
+
 run(async () => {
     master = await request('/api/master');
     el('refresh').onclick = run(async () => {
@@ -1089,6 +1124,7 @@ run(async () => {
             <div id="job-owner-history"></div>
         `);
         bind(el('assign'), data => request(endpoint + '/' + current.id + '/assign', data));
+        bindStaffShifts(el('assign'));
         const reserve = el('reserve-material');
         bind(reserve, async data => {
             await request(endpoint + '/' + current.id + '/material-allocations', data);
