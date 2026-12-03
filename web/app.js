@@ -656,14 +656,17 @@ async function refresh() {
     const overdueOnly = !sales && el('overdue-outsourcing').checked;
     const unassignedOnly = !sales && el('unassigned-only').checked;
     const includeCancelled = !sales && el('include-cancelled-orders').checked;
+    const awaitingInspection = !sales && el('awaiting-inspection').checked;
     const filters = new URLSearchParams();
     if (overdueOnly) filters.set('outsourcing', 'overdue');
     if (unassignedOnly) filters.set('owner', 'none');
     if (includeCancelled) filters.set('cancelled', 'include');
+    if (awaitingInspection) filters.set('inspection', 'waiting');
     const rows = await request(filters.size ? endpoint + '?' + filters : endpoint);
     if (!sales && (el('overdue-outsourcing').checked !== overdueOnly ||
         el('unassigned-only').checked !== unassignedOnly ||
-        el('include-cancelled-orders').checked !== includeCancelled)) return;
+        el('include-cancelled-orders').checked !== includeCancelled ||
+        el('awaiting-inspection').checked !== awaitingInspection)) return;
     if (!sales && el('job-sort').value === 'due') {
         rows.sort((left, right) => {
             if (!left.due_on || !right.due_on) return Number(!left.due_on) - Number(!right.due_on);
@@ -1119,6 +1122,7 @@ run(async () => {
             shipmentReceipt.reset();
         });
         el('include-cancelled-orders').onchange = run(refresh);
+        el('awaiting-inspection').onchange = run(refresh);
         el('job-sort').onchange = run(refresh);
         el('detail').insertAdjacentHTML('beforeend', `
             <h3>工程実績</h3>

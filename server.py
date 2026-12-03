@@ -242,14 +242,16 @@ class Handler(SimpleHTTPRequestHandler):
                                     JOIN customers c ON c.id=o.customer_id ORDER BY o.number""")
         if url.path == '/api/production/jobs':
             filters = parse_qs(url.query)
-            if (set(filters) - {'outsourcing', 'owner', 'cancelled'}
+            if (set(filters) - {'outsourcing', 'owner', 'cancelled', 'inspection'}
                     or filters.get('outsourcing', ['overdue']) != ['overdue']
                     or filters.get('owner', ['none']) != ['none']
-                    or filters.get('cancelled', ['include']) != ['include']):
+                    or filters.get('cancelled', ['include']) != ['include']
+                    or filters.get('inspection', ['waiting']) != ['waiting']):
                 raise ValueError('絞り込み条件が不正です')
             overdue_only = 'outsourcing' in filters
             unassigned_only = 'owner' in filters
             include_cancelled = 'cancelled' in filters
+            awaiting_inspection = 'inspection' in filters
             # "Unassigned" = no owner set, or the owner no longer exists in staff.
             return self.rows(db, """SELECT j.*,s.name AS owner,
                                            EXISTS (SELECT 1 FROM job_due_changes c
@@ -272,7 +274,16 @@ class Handler(SimpleHTTPRequestHandler):
                                           AND date(o.promised_on) < date('now','+9 hours')
                                     ))
                                       AND (NOT ? OR s.id IS NULL)
-                                    ORDER BY j.id""", (include_cancelled, overdue_only, unassigned_only))
+                                    AND (NOT ? OR EXISTS (
+                                        -- The current step is the first unfinished one in work order.
+                                        SELECT 1 FROM process_steps ps
+                                        JOIN process_types t ON t.id=ps.process_id
+                                        WHERE t.code='CHECK' AND ps.id=(
+                                            SELECT id FROM process_steps
+                                            WHERE job_id=j.id AND state IS NOT 'done'
+                                            ORDER BY sequence IS NULL,sequence,id LIMIT 1)
+                                    ))
+                                    ORDER BY j.id""", (include_cancelled, overdue_only, unassigned_only, awaiting_inspection))
         if match := re.fullmatch(r'/api/sales/orders/(\d+)/destination-splits', self.path):
             return self.rows(db, """SELECT l.id AS line_id,s.id,s.label,d.quantity
                                     FROM order_lines l
